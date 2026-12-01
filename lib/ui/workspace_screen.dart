@@ -338,34 +338,39 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   ),
                   _SyncStatusTile(controller: widget.controller),
                   // ── Obsidian Sync ──────────────────────────────────────────
-                  _ObsidianStatusTile(
-                    controller: widget.controller,
-                    onConfigure: () async {
-                      Navigator.of(context).pop();
-                      await _openObsidianSettings();
-                    },
-                  ),
-                  const Divider(height: 24),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    secondary: const Icon(Icons.power_settings_new),
-                    title: const Text('Start Noterr with Windows'),
-                    subtitle: const Text(
-                      'Show the daily sticky after sign in.',
+                  // Android picks its vault from the menu ("Obsidian folder").
+                  if (_isDesktop)
+                    _ObsidianStatusTile(
+                      controller: widget.controller,
+                      onConfigure: () async {
+                        Navigator.of(context).pop();
+                        await _openObsidianSettings();
+                      },
                     ),
-                    value: _startOnLogin,
-                    onChanged: (value) {
-                      setSheetState(() => _startOnLogin = value);
-                      unawaited(_setStartOnLogin(value));
-                    },
-                  ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.system_update_alt),
-                    title: const Text('Check Android update'),
-                    subtitle: const Text('Opens the private APK release page.'),
-                    onTap: _openAndroidUpdate,
-                  ),
+                  if (_isDesktop) const Divider(height: 24),
+                  if (_isDesktop)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      secondary: const Icon(Icons.power_settings_new),
+                      title: const Text('Start Noterr with Windows'),
+                      subtitle: const Text(
+                        'Show the daily sticky after sign in.',
+                      ),
+                      value: _startOnLogin,
+                      onChanged: (value) {
+                        setSheetState(() => _startOnLogin = value);
+                        unawaited(_setStartOnLogin(value));
+                      },
+                    ),
+                  if (Platform.isAndroid)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.system_update_alt),
+                      title: const Text('Check Android update'),
+                      subtitle:
+                          const Text('Opens the private APK release page.'),
+                      onTap: _openAndroidUpdate,
+                    ),
                 ],
               ),
             );
@@ -941,6 +946,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 icon: const Icon(Icons.edit_calendar_outlined),
               ),
               IconButton(
+                tooltip: 'To-do sections',
+                onPressed: () => unawaited(_editTaskSections()),
+                icon: const Icon(Icons.segment),
+              ),
+              IconButton(
                 tooltip: 'Save and sync',
                 onPressed: _saveNow,
                 icon: const Icon(Icons.save_outlined),
@@ -992,14 +1002,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         title: Text('Obsidian folder'),
                       ),
                     ),
-                  if (_isDesktop)
-                    const PopupMenuItem(
-                      value: 'settings',
-                      child: ListTile(
-                        leading: Icon(Icons.settings_outlined),
-                        title: Text('Settings'),
-                      ),
+                  const PopupMenuItem(
+                    value: 'settings',
+                    child: ListTile(
+                      leading: Icon(Icons.settings_outlined),
+                      title: Text('Settings'),
                     ),
+                  ),
                 ],
               ),
               IconButton(
