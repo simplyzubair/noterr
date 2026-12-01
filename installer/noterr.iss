@@ -73,7 +73,9 @@ begin
   Tries := 0;
   while NoterrRunning() and (Tries < 20) do
   begin
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM {#MyAppExeName}',
+    { No /T: the app starts this setup, so ending its process tree would
+      end the setup too. }
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#MyAppExeName}',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Sleep(500);
     Tries := Tries + 1;

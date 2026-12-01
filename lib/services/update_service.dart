@@ -69,6 +69,10 @@ enum UpdateOutcome {
   /// (Android).
   started,
 
+  /// Windows: the installer is running. It closes Noterr and starts the new
+  /// version.
+  installing,
+
   /// Android needs "Install unknown apps" switched on for Noterr first. The
   /// settings screen is open; tapping update again afterwards continues.
   needsPermission,
@@ -159,8 +163,9 @@ class UpdateService {
     return null;
   }
 
-  /// Windows: downloads the installer and runs it silently, then exits so it
-  /// can replace the files. Android: downloads the APK inside the app and
+  /// Windows: downloads the installer and runs it silently. The installer
+  /// closes Noterr itself before it replaces the files, and starts it again
+  /// afterwards. Android: downloads the APK inside the app and
   /// hands it to the system installer, which shows a single Install button
   /// (Android never lets an app outside the Play Store update with no tap).
   static Future<UpdateOutcome> downloadAndInstallUpdate(UpdateInfo info) async {
@@ -174,9 +179,16 @@ class UpdateService {
         final filePath = '${tempDir.path}\\noterr_update_${info.latestVersion}.exe';
         final file = File(filePath);
         await file.writeAsBytes(response.bodyBytes);
-        // Execute the installer silently and force close this running instance
-        await Process.start(filePath, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/FORCECLOSEAPPLICATIONS']);
-        exit(0);
+        // No exit(0) here: ending the app from Dart while the sticky windows
+        // still run crashed it ("The instruction at ... referenced memory at
+        // 0x10"). Setup ends Noterr cleanly itself, and if Windows' "allow
+        // changes" prompt is refused, Noterr simply keeps running.
+        await Process.start(
+          filePath,
+          ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'],
+          mode: ProcessStartMode.detached,
+        );
+        return UpdateOutcome.installing;
       }
 
       if (Platform.isAndroid) {

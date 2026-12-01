@@ -69,14 +69,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     );
     // Check for updates in the background after a short delay.
     Future.delayed(const Duration(seconds: 8), _checkForUpdate);
-    _updateTimer = Timer.periodic(const Duration(hours: 3), (_) => _checkForUpdate());
-    _updateLifecycle = AppLifecycleListener(onResume: () {
-      final last = _lastUpdateCheck;
-      if (last == null ||
-          DateTime.now().difference(last) > const Duration(minutes: 30)) {
-        unawaited(_checkForUpdate());
-      }
-    });
+    _updateTimer = Timer.periodic(
+      const Duration(hours: 3),
+      (_) => _checkForUpdate(),
+    );
+    _updateLifecycle = AppLifecycleListener(
+      onResume: () {
+        final last = _lastUpdateCheck;
+        if (last == null ||
+            DateTime.now().difference(last) > const Duration(minutes: 30)) {
+          unawaited(_checkForUpdate());
+        }
+      },
+    );
     unawaited(
       EveningReminderService.instance.start(
         widget.controller,
@@ -135,7 +140,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             MenuItem(key: 'template_calls', label: 'Template: Calls'),
             MenuItem(key: 'template_shopping', label: 'Template: Shopping'),
             MenuItem(
-                key: 'template_prayer', label: 'Template: Prayer / habits'),
+              key: 'template_prayer',
+              label: 'Template: Prayer / habits',
+            ),
             MenuItem(key: 'template_project', label: 'Template: Project tasks'),
             MenuItem.separator(),
             MenuItem(key: 'toggle_privacy', label: 'Hide/show sticky'),
@@ -238,9 +245,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           maxLines: isTask ? 1 : 6,
           textInputAction:
               isTask ? TextInputAction.done : TextInputAction.newline,
-          decoration: InputDecoration(
-            hintText: isTask ? 'Task' : 'Note',
-          ),
+          decoration: InputDecoration(hintText: isTask ? 'Task' : 'Note'),
           onSubmitted:
               isTask ? (_) => Navigator.of(context).pop(controller.text) : null,
         ),
@@ -345,8 +350,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     contentPadding: EdgeInsets.zero,
                     secondary: const Icon(Icons.power_settings_new),
                     title: const Text('Start Noterr with Windows'),
-                    subtitle:
-                        const Text('Show the daily sticky after sign in.'),
+                    subtitle: const Text(
+                      'Show the daily sticky after sign in.',
+                    ),
                     value: _startOnLogin,
                     onChanged: (value) {
                       setSheetState(() => _startOnLogin = value);
@@ -502,7 +508,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     try {
       tree = await SafVaultFs.pickFolder();
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('Could not open the folder picker: $e')));
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not open the folder picker: $e')),
+      );
       return;
     }
     if (tree == null) return;
@@ -511,7 +519,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       final fs = VaultFs.forRoot(tree);
       await fs.list('');
     } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('Noterr cannot use that folder: $e')));
+      messenger.showSnackBar(
+        SnackBar(content: Text('Noterr cannot use that folder: $e')),
+      );
       return;
     }
     await widget.controller.saveObsidianConfig(
@@ -524,8 +534,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   Future<void> _openObsidianSettings() async {
     final cfg = widget.controller.obsidian.config;
-    final vaultController  = TextEditingController(text: cfg?.vaultPath ?? '');
-    final folderController = TextEditingController(text: cfg?.dailyNotesFolder ?? '');
+    final vaultController = TextEditingController(text: cfg?.vaultPath ?? '');
+    final folderController = TextEditingController(
+      text: cfg?.dailyNotesFolder ?? '',
+    );
     String? warningMsg;
 
     await showDialog<void>(
@@ -571,15 +583,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   const SizedBox(height: 12),
                   Row(
                     children: [
-                      const Icon(Icons.warning_amber_rounded,
-                          size: 16, color: Colors.amber),
+                      const Icon(
+                        Icons.warning_amber_rounded,
+                        size: 16,
+                        color: Colors.amber,
+                      ),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
                           warningMsg!,
-                          style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                                color: Colors.amber,
-                              ),
+                          style: Theme.of(ctx)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(color: Colors.amber),
                         ),
                       ),
                     ],
@@ -608,10 +624,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             ),
             FilledButton(
               onPressed: () async {
-                final path   = vaultController.text.trim();
+                final path = vaultController.text.trim();
                 final folder = folderController.text.trim();
                 final messenger = ScaffoldMessenger.of(context);
-                final warning = await ObsidianSyncService.validateVaultPath(path);
+                final warning = await ObsidianSyncService.validateVaultPath(
+                  path,
+                );
                 // Warning about .obsidian not found — still allow to save
                 if (warning != null && !warning.contains('Proceed anyway')) {
                   setDlgState(() => warningMsg = warning);
@@ -627,7 +645,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   SnackBar(
                     content: Text(
                       warning != null
-                          ? 'Obsidian sync configured (warning: $warning)'  
+                          ? 'Obsidian sync configured (warning: $warning)'
                           : 'Obsidian sync configured!',
                     ),
                   ),
@@ -733,14 +751,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       title: _templateTitle(entry.key),
                       count: entry.value.length,
                       onTap: () => _applyTemplateAndClose(entry.key),
-                      onEdit: () => _editTemplate(
-                        name: entry.key,
-                        tasks: entry.value,
-                      ),
+                      onEdit: () =>
+                          _editTemplate(name: entry.key, tasks: entry.value),
                       onDelete: templates.length <= 1
                           ? null
                           : () => unawaited(
-                              widget.controller.deleteTemplate(entry.key)),
+                                widget.controller.deleteTemplate(entry.key),
+                              ),
                     ),
                 ],
               ),
@@ -821,10 +838,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   .where((line) => line.isNotEmpty)
                   .toList();
               if (templateName.isEmpty || templateTasks.isEmpty) return;
-              Navigator.of(context).pop((
-                name: templateName,
-                tasks: templateTasks,
-              ));
+              Navigator.of(context)
+                  .pop((name: templateName, tasks: templateTasks));
             },
             child: const Text('Save'),
           ),
@@ -1028,17 +1043,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   Future<void> _saveNow() async {
     await widget.controller.saveNow();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Saved and synced')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Saved and synced')));
   }
 }
 
 class _ItemDetailScreen extends StatelessWidget {
-  const _ItemDetailScreen({
-    required this.controller,
-    required this.noteId,
-  });
+  const _ItemDetailScreen({required this.controller, required this.noteId});
 
   final NoterrController controller;
   final String noteId;
@@ -1251,15 +1262,17 @@ class _ItemEditorState extends State<_ItemEditor> {
                 if (widget.showTitle)
                   TextField(
                     controller: _title,
-                    onChanged: (value) => widget.controller
-                        .updateNote(note.copyWith(title: value)),
+                    onChanged: (value) => widget.controller.updateNote(
+                      note.copyWith(title: value),
+                    ),
                     decoration: const InputDecoration(
                       border: InputBorder.none,
                       hintText: 'Title',
                     ),
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w800),
                   )
                 else
                   Padding(
@@ -1372,18 +1385,14 @@ class _ItemEditorState extends State<_ItemEditor> {
                           onOpacity: (opacity) => widget.controller.updateNote(
                             note.copyWith(opacity: opacity),
                           ),
-                          onPopOnDesktop: (value) =>
-                              widget.controller.updateNote(
-                            note.copyWith(popOnDesktop: value),
-                          ),
+                          onPopOnDesktop: (value) => widget.controller
+                              .updateNote(note.copyWith(popOnDesktop: value)),
                           onMobileWidget: (value) =>
                               widget.controller.updateNote(
                             note.copyWith(showOnMobileWidget: value),
                           ),
-                          onAlwaysOnTop: (value) =>
-                              widget.controller.updateNote(
-                            note.copyWith(isAlwaysOnTop: value),
-                          ),
+                          onAlwaysOnTop: (value) => widget.controller
+                              .updateNote(note.copyWith(isAlwaysOnTop: value)),
                         ),
                 ),
               ],
@@ -1731,9 +1740,10 @@ class _PlanTaskMeta extends StatelessWidget {
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
+              style: Theme.of(context)
+                  .textTheme
+                  .labelSmall
+                  ?.copyWith(color: Theme.of(context).colorScheme.primary),
             ),
           ),
         ],
@@ -1783,9 +1793,10 @@ class _TaskMetaText extends StatelessWidget {
   Widget build(BuildContext context) {
     return Text(
       text,
-      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
+      style: Theme.of(context)
+          .textTheme
+          .labelSmall
+          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
     );
   }
 }
@@ -2034,10 +2045,9 @@ class _HistoryScreenState extends State<_HistoryScreen> {
                                             ? Theme.of(context)
                                                 .colorScheme
                                                 .errorContainer
-                                            : noteColor(note.colorHex)
-                                                .withValues(
-                                                alpha: note.opacity,
-                                              ),
+                                            : noteColor(
+                                                note.colorHex,
+                                              ).withValues(alpha: note.opacity),
                                         borderRadius: BorderRadius.circular(8),
                                         child: ListTile(
                                           onTap: note.isDeleted
@@ -2095,9 +2105,9 @@ class _SyncStatusTile extends StatelessWidget {
     final text = _syncText(controller);
     final icon = switch (controller.syncState) {
       SyncState.offline => Icons.cloud_off,
-      SyncState.idle    => Icons.cloud_done,
+      SyncState.idle => Icons.cloud_done,
       SyncState.syncing => Icons.cloud_sync,
-      SyncState.error   => Icons.error_outline,
+      SyncState.error => Icons.error_outline,
     };
     return ListTile(
       contentPadding: EdgeInsets.zero,
@@ -2129,10 +2139,10 @@ class _ObsidianStatusTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final obsidian  = controller.obsidian;
+    final obsidian = controller.obsidian;
     final connected = controller.hasObsidianSync;
-    final cfg       = obsidian.config;
-    final cs        = Theme.of(context).colorScheme;
+    final cfg = obsidian.config;
+    final cs = Theme.of(context).colorScheme;
 
     return AnimatedBuilder(
       animation: controller,
@@ -2145,11 +2155,16 @@ class _ObsidianStatusTile extends StatelessWidget {
                 : cs.surfaceContainerHigh,
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
-              color: connected ? cs.primary.withValues(alpha: 0.4) : cs.outlineVariant,
+              color: connected
+                  ? cs.primary.withValues(alpha: 0.4)
+                  : cs.outlineVariant,
             ),
           ),
           child: ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 4,
+            ),
             leading: Text(
               '⬡',
               style: TextStyle(
@@ -2270,6 +2285,7 @@ class _UpdateBanner extends StatefulWidget {
 class _UpdateBannerState extends State<_UpdateBanner> {
   bool _isDownloading = false;
   bool _needsPermission = false;
+  bool _installing = false;
 
   @override
   Widget build(BuildContext context) {
@@ -2280,16 +2296,23 @@ class _UpdateBannerState extends State<_UpdateBanner> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         child: Row(
           children: [
-            Icon(Icons.system_update_outlined, color: scheme.onPrimaryContainer, size: 20),
+            Icon(
+              Icons.system_update_outlined,
+              color: scheme.onPrimaryContainer,
+              size: 20,
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                _isDownloading
-                    ? 'Downloading Noterr ${widget.info.latestVersion}...'
-                    : _needsPermission
-                        ? 'Allow "Install unknown apps" for Noterr, come back, '
-                            'then tap Update again.'
-                        : 'Noterr ${widget.info.latestVersion} is available.',
+                _installing
+                    ? 'Installing Noterr ${widget.info.latestVersion}. '
+                        'Noterr closes and opens again by itself.'
+                    : _isDownloading
+                        ? 'Downloading Noterr ${widget.info.latestVersion}...'
+                        : _needsPermission
+                            ? 'Allow "Install unknown apps" for Noterr, come back, '
+                                'then tap Update again.'
+                            : 'Noterr ${widget.info.latestVersion} is available.',
                 style: TextStyle(
                   color: scheme.onPrimaryContainer,
                   fontSize: 13,
@@ -2298,7 +2321,7 @@ class _UpdateBannerState extends State<_UpdateBanner> {
               ),
             ),
             const SizedBox(width: 8),
-            if (_isDownloading)
+            if (_isDownloading || _installing)
               const SizedBox(
                 width: 16,
                 height: 16,
@@ -2309,26 +2332,40 @@ class _UpdateBannerState extends State<_UpdateBanner> {
                 style: TextButton.styleFrom(
                   foregroundColor: scheme.onPrimaryContainer,
                   backgroundColor: scheme.primary.withValues(alpha: 0.15),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
                 ),
                 onPressed: () async {
                   setState(() => _isDownloading = true);
-                  final outcome =
-                      await UpdateService.downloadAndInstallUpdate(widget.info);
-                  if (mounted) {
-                    setState(() {
-                      _isDownloading = false;
-                      _needsPermission =
-                          outcome == UpdateOutcome.needsPermission;
-                    });
+                  final outcome = await UpdateService.downloadAndInstallUpdate(
+                    widget.info,
+                  );
+                  if (!mounted) return;
+                  setState(() {
+                    _isDownloading = false;
+                    _installing = outcome == UpdateOutcome.installing;
+                    _needsPermission = outcome == UpdateOutcome.needsPermission;
+                  });
+                  if (_installing) {
+                    // Still running after 2 minutes: the "allow changes"
+                    // prompt was refused. Offer the button again.
+                    await Future<void>.delayed(const Duration(minutes: 2));
+                    if (mounted) setState(() => _installing = false);
                   }
                 },
                 child: const Text('Update Now', style: TextStyle(fontSize: 13)),
               ),
             const SizedBox(width: 4),
             IconButton(
-              icon: Icon(Icons.close, size: 18, color: scheme.onPrimaryContainer),
-              onPressed: _isDownloading ? null : widget.onDismiss,
+              icon: Icon(
+                Icons.close,
+                size: 18,
+                color: scheme.onPrimaryContainer,
+              ),
+              onPressed:
+                  _isDownloading || _installing ? null : widget.onDismiss,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
             ),
