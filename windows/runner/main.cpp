@@ -5,6 +5,35 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+
+// Marks the main Noterr window, so a second launch can find it. Sticky
+// windows run in their own processes and don't get this mark.
+constexpr const wchar_t kMainWindowProp[] = L"NoterrMainWindow";
+
+BOOL CALLBACK FindMainWindow(HWND hwnd, LPARAM found) {
+  if (::GetPropW(hwnd, kMainWindowProp) != nullptr) {
+    *reinterpret_cast<HWND*>(found) = hwnd;
+    return FALSE;
+  }
+  return TRUE;
+}
+
+// Noterr is already running, often hidden in the tray (for example after an
+// update restarted it). Bring its window to the front instead of quitting
+// silently, which looked like "Noterr closes right after opening".
+void ShowRunningNoterr() {
+  HWND hwnd = nullptr;
+  ::EnumWindows(FindMainWindow, reinterpret_cast<LPARAM>(&hwnd));
+  if (hwnd == nullptr) {
+    return;
+  }
+  ::ShowWindow(hwnd, ::IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+  ::SetForegroundWindow(hwnd);
+}
+
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   // Attach to console when present (e.g., 'flutter run') or create a
@@ -31,6 +60,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     if (single_instance_mutex != nullptr &&
         ::GetLastError() == ERROR_ALREADY_EXISTS) {
       ::CloseHandle(single_instance_mutex);
+      ShowRunningNoterr();
       ::CoUninitialize();
       return EXIT_SUCCESS;
     }
@@ -54,6 +84,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
+  if (!is_multi_window) {
+    ::SetPropW(window.GetHandle(), kMainWindowProp, reinterpret_cast<HANDLE>(1));
+  }
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {
