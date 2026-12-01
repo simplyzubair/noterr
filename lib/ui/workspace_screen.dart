@@ -1120,6 +1120,8 @@ class _ItemEditor extends StatefulWidget {
 class _ItemEditorState extends State<_ItemEditor> {
   late final TextEditingController _title;
   late final TextEditingController _body;
+  final _titleFocus = FocusNode();
+  final _bodyFocus = FocusNode();
   final Map<String, FocusNode> _focusNodes = {};
   String? _pendingFocusId;
   bool _showStyleControls = false;
@@ -1139,14 +1141,23 @@ class _ItemEditorState extends State<_ItemEditor> {
       _body.text = widget.note.body;
       return;
     }
-    if (_title.text != widget.note.title) _title.text = widget.note.title;
-    if (_body.text != widget.note.body) _body.text = widget.note.body;
+    // Never rewrite a field while it is being typed in: a save or sync that
+    // finishes a moment later carries slightly older text, and putting it
+    // back made the text jump and the cursor flick to the end.
+    if (!_titleFocus.hasFocus && _title.text != widget.note.title) {
+      _title.text = widget.note.title;
+    }
+    if (!_bodyFocus.hasFocus && _body.text != widget.note.body) {
+      _body.text = widget.note.body;
+    }
   }
 
   @override
   void dispose() {
     _title.dispose();
     _body.dispose();
+    _titleFocus.dispose();
+    _bodyFocus.dispose();
     for (final node in _focusNodes.values) {
       node.dispose();
     }
@@ -1192,7 +1203,7 @@ class _ItemEditorState extends State<_ItemEditor> {
           .toList();
       if (items.isEmpty) continue;
       assigned.addAll(items.map((item) => item.id));
-      rows.add(_sectionHeader(section, items.length, first: rows.isEmpty));
+      rows.add(_sectionHeader(section, first: rows.isEmpty));
       rows.addAll(items.map(_taskRow));
     }
     final remaining =
@@ -1200,7 +1211,7 @@ class _ItemEditorState extends State<_ItemEditor> {
     if (remaining.isNotEmpty) {
       if (sections.isNotEmpty) {
         rows.add(
-          _sectionHeader('Unsectioned', remaining.length, first: rows.isEmpty),
+          _sectionHeader('Unsectioned', first: rows.isEmpty),
         );
       }
       rows.addAll(remaining.map(_taskRow));
@@ -1208,7 +1219,7 @@ class _ItemEditorState extends State<_ItemEditor> {
     return rows;
   }
 
-  Widget _sectionHeader(String name, int count, {required bool first}) {
+  Widget _sectionHeader(String name, {required bool first}) {
     final scheme = Theme.of(context).colorScheme;
     final style = Theme.of(context).textTheme.labelSmall?.copyWith(
           letterSpacing: 1.2,
@@ -1220,8 +1231,6 @@ class _ItemEditorState extends State<_ItemEditor> {
       child: Row(
         children: [
           Text(name.toUpperCase(), style: style),
-          const SizedBox(width: 6),
-          Text('$count', style: style?.copyWith(fontWeight: FontWeight.w500)),
           const SizedBox(width: 10),
           Expanded(child: Divider(height: 1, color: scheme.outlineVariant)),
         ],
@@ -1270,6 +1279,7 @@ class _ItemEditorState extends State<_ItemEditor> {
                 if (widget.showTitle)
                   TextField(
                     controller: _title,
+                    focusNode: _titleFocus,
                     onChanged: (value) => widget.controller.updateNote(
                       note.copyWith(title: value),
                     ),
@@ -1315,6 +1325,7 @@ class _ItemEditorState extends State<_ItemEditor> {
                 if (note.supportsBody)
                   TextField(
                     controller: _body,
+                    focusNode: _bodyFocus,
                     onChanged: (value) => widget.controller.updateNote(
                       note.copyWith(body: value),
                     ),

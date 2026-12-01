@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -60,6 +61,16 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
   late List<String> _sections;
   late final TextEditingController _title;
   late final TextEditingController _body;
+  final _titleFocus = FocusNode();
+  final _bodyFocus = FocusNode();
+
+  /// When this window last saved a change. Copies sent back by the main
+  /// window right after that are echoes of older keystrokes; applying them
+  /// made ticks and text flick back for a moment.
+  DateTime _lastLocalEdit = DateTime.fromMillisecondsSinceEpoch(0);
+  Note? _heldBack;
+  Timer? _heldBackTimer;
+  static const _echoWindow = Duration(milliseconds: 1500);
   final Map<String, FocusNode> _checklistFocusNodes = {};
   WindowController? _windowController;
   bool _rolledUp = false;
@@ -81,8 +92,11 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
   void dispose() {
     unawaited(_windowController?.setWindowMethodHandler(null));
     windowManager.removeListener(this);
+    _heldBackTimer?.cancel();
     _title.dispose();
     _body.dispose();
+    _titleFocus.dispose();
+    _bodyFocus.dispose();
     for (final node in _checklistFocusNodes.values) {
       node.dispose();
     }
@@ -102,7 +116,9 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
           return true;
         case 'sticky-sections':
           final names = (call.arguments as List).cast<String>();
-          if (mounted) setState(() => _sections = names);
+          if (mounted && !listEquals(names, _sections)) {
+            setState(() => _sections = names);
+          }
           return true;
         case 'sticky-note-lock':
           await windowManager.close();
@@ -117,8 +133,25 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
 
   Future<void> _replaceFromMainWindow(Note note) async {
     if (!mounted || note.id != _note.id) return;
-    if (_title.text != note.title) _title.text = note.title;
-    if (_body.text != note.body) _body.text = note.body;
+    final sinceEdit = DateTime.now().difference(_lastLocalEdit);
+    if (sinceEdit < _echoWindow) {
+      // Keep only the newest copy and apply it once typing pauses, so a
+      // change from another device still shows up.
+      _heldBack = note;
+      _heldBackTimer?.cancel();
+      _heldBackTimer = Timer(_echoWindow - sinceEdit, () {
+        final held = _heldBack;
+        _heldBack = null;
+        if (held != null) unawaited(_replaceFromMainWindow(held));
+      });
+      return;
+    }
+    if (!_titleFocus.hasFocus && _title.text != note.title) {
+      _title.text = note.title;
+    }
+    if (!_bodyFocus.hasFocus && _body.text != note.body) {
+      _body.text = note.body;
+    }
     if (note.isAlwaysOnTop != _note.isAlwaysOnTop) {
       await windowManager.setAlwaysOnTop(note.isAlwaysOnTop);
     }
@@ -151,6 +184,7 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
       isAlwaysOnTop: isAlwaysOnTop,
     );
     if (!mounted) return;
+    _lastLocalEdit = DateTime.now();
     setState(() => _note = next);
     await _channel.invokeMethod(
       'sticky-note-updated',
@@ -284,7 +318,7 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
     return groups;
   }
 
-  Widget _sectionHeader(String name, int count, {required bool first}) {
+  Widget _sectionHeader(String name, {required bool first}) {
     const style = TextStyle(
       fontSize: 11,
       letterSpacing: 1.2,
@@ -296,11 +330,6 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
       child: Row(
         children: [
           Text(name.toUpperCase(), style: style),
-          const SizedBox(width: 6),
-          Text(
-            '$count',
-            style: style.copyWith(fontWeight: FontWeight.w500),
-          ),
           const SizedBox(width: 10),
           const Expanded(child: Divider(height: 1, color: Colors.black12)),
         ],
@@ -470,6 +499,7 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
                     children: [
                       TextField(
                         controller: _title,
+                        focusNode: _titleFocus,
                         onChanged: (value) => _save(title: value),
                         style: const TextStyle(
                           color: Colors.black87,
@@ -498,6 +528,7 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
                                 height: _note.type == NoteType.full ? 120 : 190,
                                 child: TextField(
                                   controller: _body,
+                                  focusNode: _bodyFocus,
                                   onChanged: (value) => _save(body: value),
                                   expands: true,
                                   maxLines: null,
@@ -526,7 +557,6 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
                                   if (group.name != null)
                                     _sectionHeader(
                                       group.name!,
-                                      group.items.length,
                                       first: i == 0,
                                     ),
                                   ReorderableListView(
@@ -535,7 +565,7 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
                                         const NeverScrollableScrollPhysics(),
                                     buildDefaultDragHandles: false,
                                     // ignore: deprecated_member_use
-                                    onReorder:(from, to) =>
+                                    onReorder: (from, to) =>
                                         _reorderWithinGroup(
                                       group.items,
                                       from,
