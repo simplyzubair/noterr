@@ -25,8 +25,8 @@ Future<void> main(List<String> args) async {
   final showEditor = args.contains('--show-editor');
   // Windows starts in the tray with the daily sticky unless asked for the
   // editor. On macOS a double-click passes no arguments, so start visible.
-  final startHidden = args.contains('--start-hidden') ||
-      (!showEditor && !Platform.isMacOS);
+  final startHidden =
+      args.contains('--start-hidden') || (!showEditor && !Platform.isMacOS);
 
   if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
     final multiWindowController = await WindowController.fromCurrentEngine();
@@ -57,7 +57,9 @@ Future<void> main(List<String> args) async {
         await windowManager.show();
         await windowManager.focus();
       });
-      runApp(StickyNoteWindowApp(note: note));
+      runApp(
+        StickyNoteWindowApp(note: note, sections: _sectionsFrom(payload)),
+      );
       return;
     }
   }
@@ -94,6 +96,7 @@ Future<void> main(List<String> args) async {
       runApp(
         StickyNoteWindowApp(
           note: note,
+          sections: _sectionsFrom(payload),
         ),
       );
       return;
@@ -131,3 +134,6 @@ Future<void> main(List<String> args) async {
     ),
   );
 }
+
+List<String> _sectionsFrom(Map<String, dynamic> payload) =>
+    (payload['sections'] as List?)?.cast<String>() ?? const [];

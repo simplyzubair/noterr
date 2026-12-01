@@ -95,6 +95,7 @@ class StickyWindowService {
           arguments: jsonEncode({
             'type': 'sticky',
             'note': target.toJson(),
+            'sections': _controller?.taskSections ?? const <String>[],
           }),
           hiddenAtLaunch: true,
         ),
@@ -156,6 +157,9 @@ class StickyWindowService {
       }
       unawaited(
           _invokeSafely(entry.value, 'sticky-note-replaced', note.toJson()));
+      unawaited(
+        _invokeSafely(entry.value, 'sticky-sections', controller.taskSections),
+      );
     }
 
     if (target == null ||

@@ -13,9 +13,13 @@ class StickyNoteWindowApp extends StatelessWidget {
   const StickyNoteWindowApp({
     super.key,
     required this.note,
+    this.sections = const [],
   });
 
   final Note note;
+
+  /// To-do section names, in order (Settings > To-do sections).
+  final List<String> sections;
 
   @override
   Widget build(BuildContext context) {
@@ -25,6 +29,7 @@ class StickyNoteWindowApp extends StatelessWidget {
       theme: buildNoterrTheme(Brightness.light),
       home: StickyNoteWindow(
         note: note,
+        sections: sections,
       ),
     );
   }
@@ -34,9 +39,11 @@ class StickyNoteWindow extends StatefulWidget {
   const StickyNoteWindow({
     super.key,
     required this.note,
+    this.sections = const [],
   });
 
   final Note note;
+  final List<String> sections;
 
   @override
   State<StickyNoteWindow> createState() => _StickyNoteWindowState();
@@ -50,6 +57,7 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
   );
 
   late Note _note;
+  late List<String> _sections;
   late final TextEditingController _title;
   late final TextEditingController _body;
   final Map<String, FocusNode> _checklistFocusNodes = {};
@@ -62,6 +70,7 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
   void initState() {
     super.initState();
     _note = widget.note;
+    _sections = widget.sections;
     _title = TextEditingController(text: _note.title);
     _body = TextEditingController(text: _note.body);
     windowManager.addListener(this);
@@ -90,6 +99,10 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
             Map<String, dynamic>.from(call.arguments as Map),
           );
           await _replaceFromMainWindow(note);
+          return true;
+        case 'sticky-sections':
+          final names = (call.arguments as List).cast<String>();
+          if (mounted) setState(() => _sections = names);
           return true;
         case 'sticky-note-lock':
           await windowManager.close();
@@ -203,7 +216,7 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
   }
 
   Future<void> _addChecklistItemAfter(ChecklistItem item) async {
-    final next = ChecklistItem(text: 'New task');
+    final next = ChecklistItem(text: 'New task', sectionId: item.sectionId);
     _pendingChecklistFocusId = next.id;
     final items = [..._note.checklist];
     final index = items.indexWhere((current) => current.id == item.id);
@@ -226,12 +239,116 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
     );
   }
 
-  Future<void> _reorderChecklistItems(int oldIndex, int newIndex) async {
-    final items = [..._note.checklist];
+  /// Moves a task inside one section's list. [group] is that section's tasks
+  /// in order; the indexes are positions in it.
+  Future<void> _reorderWithinGroup(
+    List<ChecklistItem> group,
+    int oldIndex,
+    int newIndex,
+  ) async {
     if (newIndex > oldIndex) newIndex--;
-    final item = items.removeAt(oldIndex);
-    items.insert(newIndex, item);
+    if (oldIndex == newIndex) return;
+    final moving = group[oldIndex];
+    final rest = [...group]..removeAt(oldIndex);
+    final items = [..._note.checklist]
+      ..removeWhere((item) => item.id == moving.id);
+    if (newIndex < rest.length) {
+      final at = items.indexWhere((item) => item.id == rest[newIndex].id);
+      items.insert(at, moving);
+    } else {
+      final at = items.indexWhere((item) => item.id == rest.last.id);
+      items.insert(at + 1, moving);
+    }
     await _save(checklist: items);
+  }
+
+  /// Tasks grouped like the main window: each section with tasks, then the
+  /// rest. With no sections, one group without a heading.
+  List<({String? name, List<ChecklistItem> items})> _taskGroups() {
+    final all = _note.checklist;
+    if (_sections.isEmpty) return [(name: null, items: all)];
+    final groups = <({String? name, List<ChecklistItem> items})>[];
+    final used = <String>{};
+    for (final section in _sections) {
+      final items = all
+          .where(
+            (item) => item.sectionId?.toLowerCase() == section.toLowerCase(),
+          )
+          .toList();
+      if (items.isEmpty) continue;
+      used.addAll(items.map((item) => item.id));
+      groups.add((name: section, items: items));
+    }
+    final rest = all.where((item) => !used.contains(item.id)).toList();
+    if (rest.isNotEmpty) groups.add((name: 'Unsectioned', items: rest));
+    return groups;
+  }
+
+  Widget _sectionHeader(String name, int count, {required bool first}) {
+    const style = TextStyle(
+      fontSize: 11,
+      letterSpacing: 1.2,
+      fontWeight: FontWeight.w700,
+      color: Colors.black54,
+    );
+    return Padding(
+      padding: EdgeInsets.fromLTRB(4, first ? 2 : 16, 4, 6),
+      child: Row(
+        children: [
+          Text(name.toUpperCase(), style: style),
+          const SizedBox(width: 6),
+          Text(
+            '$count',
+            style: style.copyWith(fontWeight: FontWeight.w500),
+          ),
+          const SizedBox(width: 10),
+          const Expanded(child: Divider(height: 1, color: Colors.black12)),
+        ],
+      ),
+    );
+  }
+
+  Widget _taskRow(ChecklistItem item, int index) {
+    return Padding(
+      key: ValueKey(item.id),
+      padding: const EdgeInsets.only(bottom: 4),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.6),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: Colors.black.withValues(alpha: 0.06)),
+        ),
+        child: Row(
+          children: [
+            ReorderableDragStartListener(
+              index: index,
+              child: const Padding(
+                padding: EdgeInsets.only(left: 4),
+                child: Icon(
+                  Icons.drag_indicator,
+                  size: 16,
+                  color: Colors.black26,
+                ),
+              ),
+            ),
+            Checkbox(
+              value: item.done,
+              visualDensity: VisualDensity.compact,
+              onChanged: (_) => _toggleChecklistItem(item),
+            ),
+            Expanded(
+              child: _StickyChecklistField(
+                item: item,
+                focusNode: _focusNodeForChecklistItem(item),
+                onText: (value) => _updateChecklistItem(item, value),
+                onEnter: () => _addChecklistItemAfter(item),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+        ),
+      ),
+    );
   }
 
   FocusNode _focusNodeForChecklistItem(ChecklistItem item) {
@@ -360,7 +477,11 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
                           fontSize: 18,
                         ),
                         decoration: const InputDecoration(
+                          filled: false,
                           border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: EdgeInsets.fromLTRB(4, 12, 4, 6),
                           hintText: 'Title',
                         ),
                       ),
@@ -400,60 +521,33 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
                                   style: TextStyle(color: Colors.black54),
                                 )
                               else
-                                ReorderableListView(
-                                  shrinkWrap: true,
-                                  physics: const NeverScrollableScrollPhysics(),
-                                  buildDefaultDragHandles: false,
-                                  // ignore: deprecated_member_use
-                                  onReorder: _reorderChecklistItems,
-                                  children: [
-                                    for (int i = 0;
-                                        i < _note.checklist.length;
-                                        i++)
-                                      Builder(
-                                        key: ValueKey(
-                                            _note.checklist[i].id),
-                                        builder: (context) {
-                                          final item = _note.checklist[i];
-                                          return Row(
-                                            children: [
-                                              ReorderableDragStartListener(
-                                                index: i,
-                                                child: const Padding(
-                                                  padding: EdgeInsets.symmetric(
-                                                      horizontal: 2),
-                                                  child: Icon(
-                                                    Icons.drag_indicator,
-                                                    size: 16,
-                                                    color: Colors.black38,
-                                                  ),
-                                                ),
-                                              ),
-                                              Checkbox(
-                                                value: item.done,
-                                                onChanged: (_) =>
-                                                    _toggleChecklistItem(item),
-                                              ),
-                                              Expanded(
-                                                child: _StickyChecklistField(
-                                                  item: item,
-                                                  focusNode:
-                                                      _focusNodeForChecklistItem(
-                                                          item),
-                                                  onText: (value) =>
-                                                      _updateChecklistItem(
-                                                          item, value),
-                                                  onEnter: () =>
-                                                      _addChecklistItemAfter(
-                                                          item),
-                                                ),
-                                              ),
-                                            ],
-                                          );
-                                        },
-                                      ),
-                                  ],
-                                ),
+                                for (final (i, group)
+                                    in _taskGroups().indexed) ...[
+                                  if (group.name != null)
+                                    _sectionHeader(
+                                      group.name!,
+                                      group.items.length,
+                                      first: i == 0,
+                                    ),
+                                  ReorderableListView(
+                                    shrinkWrap: true,
+                                    physics:
+                                        const NeverScrollableScrollPhysics(),
+                                    buildDefaultDragHandles: false,
+                                    // ignore: deprecated_member_use
+                                    onReorder:(from, to) =>
+                                        _reorderWithinGroup(
+                                      group.items,
+                                      from,
+                                      to,
+                                    ),
+                                    children: [
+                                      for (final (j, item)
+                                          in group.items.indexed)
+                                        _taskRow(item, j),
+                                    ],
+                                  ),
+                                ],
                             ],
                           ],
                         ),
@@ -596,8 +690,12 @@ class _StickyChecklistFieldState extends State<_StickyChecklistField> {
       ),
       decoration: const InputDecoration(
         isDense: true,
+        filled: false,
         border: InputBorder.none,
-        hintText: 'Checklist item',
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        contentPadding: EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+        hintText: 'Task',
       ),
     );
   }
