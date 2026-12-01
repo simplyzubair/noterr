@@ -1120,8 +1120,6 @@ class _ItemEditor extends StatefulWidget {
 class _ItemEditorState extends State<_ItemEditor> {
   late final TextEditingController _title;
   late final TextEditingController _body;
-  final _titleFocus = FocusNode();
-  final _bodyFocus = FocusNode();
   final Map<String, FocusNode> _focusNodes = {};
   String? _pendingFocusId;
   bool _showStyleControls = false;
@@ -1141,23 +1139,30 @@ class _ItemEditorState extends State<_ItemEditor> {
       _body.text = widget.note.body;
       return;
     }
-    // Never rewrite a field while it is being typed in: a save or sync that
-    // finishes a moment later carries slightly older text, and putting it
-    // back made the text jump and the cursor flick to the end.
-    if (!_titleFocus.hasFocus && _title.text != widget.note.title) {
-      _title.text = widget.note.title;
-    }
-    if (!_bodyFocus.hasFocus && _body.text != widget.note.body) {
-      _body.text = widget.note.body;
-    }
+    // Text changed elsewhere (sticky, another device): show it, but keep
+    // the cursor where it was instead of jumping to the end.
+    _setText(_title, widget.note.title);
+    _setText(_body, widget.note.body);
+  }
+
+  static void _setText(TextEditingController field, String text) {
+    if (field.text == text) return;
+    final selection = field.selection;
+    field.value = TextEditingValue(
+      text: text,
+      selection: selection.isValid
+          ? TextSelection(
+              baseOffset: selection.baseOffset.clamp(0, text.length),
+              extentOffset: selection.extentOffset.clamp(0, text.length),
+            )
+          : TextSelection.collapsed(offset: text.length),
+    );
   }
 
   @override
   void dispose() {
     _title.dispose();
     _body.dispose();
-    _titleFocus.dispose();
-    _bodyFocus.dispose();
     for (final node in _focusNodes.values) {
       node.dispose();
     }
@@ -1198,7 +1203,9 @@ class _ItemEditorState extends State<_ItemEditor> {
     for (final section in sections) {
       final items = note.checklist
           .where(
-            (item) => item.sectionId?.toLowerCase() == section.toLowerCase(),
+            (item) =>
+                !assigned.contains(item.id) &&
+                item.sectionId?.toLowerCase() == section.toLowerCase(),
           )
           .toList();
       if (items.isEmpty) continue;
@@ -1279,7 +1286,6 @@ class _ItemEditorState extends State<_ItemEditor> {
                 if (widget.showTitle)
                   TextField(
                     controller: _title,
-                    focusNode: _titleFocus,
                     onChanged: (value) => widget.controller.updateNote(
                       note.copyWith(title: value),
                     ),
@@ -1325,7 +1331,6 @@ class _ItemEditorState extends State<_ItemEditor> {
                 if (note.supportsBody)
                   TextField(
                     controller: _body,
-                    focusNode: _bodyFocus,
                     onChanged: (value) => widget.controller.updateNote(
                       note.copyWith(body: value),
                     ),

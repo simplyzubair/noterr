@@ -43,7 +43,12 @@ class StickyWindowService {
             Map<String, dynamic>.from(call.arguments as Map),
           );
           await _controller?.updateNote(note);
-          return true;
+          // The note as it now stands (with anything synced in meanwhile),
+          // so the sticky can show it once its saves are all answered.
+          return _controller?.notes
+              .where((item) => item.id == note.id)
+              .firstOrNull
+              ?.toJson();
         case 'sticky-note-closed':
           final noteId = call.arguments as String;
           final note =
@@ -85,6 +90,11 @@ class StickyWindowService {
       await existingWindow.show();
       await _invokeSafely(
           existingWindow, 'sticky-note-replaced', target.toJson());
+      await _invokeSafely(
+        existingWindow,
+        'sticky-sections',
+        _controller?.taskSections ?? const <String>[],
+      );
       return;
     }
 

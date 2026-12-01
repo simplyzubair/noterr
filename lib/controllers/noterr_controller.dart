@@ -114,19 +114,26 @@ class NoterrController extends ChangeNotifier {
     if (note == null) return const [];
     try {
       return List.unmodifiable(
-        (jsonDecode(note.body) as List).whereType<String>(),
+        uniqueSectionNames((jsonDecode(note.body) as List).whereType<String>()),
       );
     } catch (_) {
       return const [];
     }
   }
 
+  /// Trimmed, non-empty names, each once. "Work" and "work" are the same
+  /// section (tasks match sections without case), so only the first stays.
+  @visibleForTesting
+  static List<String> uniqueSectionNames(Iterable<String> names) {
+    final seen = <String>{};
+    return [
+      for (final name in names.map((s) => s.trim()))
+        if (name.isNotEmpty && seen.add(name.toLowerCase())) name,
+    ];
+  }
+
   Future<void> setTaskSections(List<String> sections) async {
-    final taskSections = sections
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toSet()
-        .toList();
+    final taskSections = uniqueSectionNames(sections);
     final validIds = taskSections.map((s) => s.toLowerCase()).toSet();
     for (final note in _notes.where((n) => n.supportsChecklist)) {
       var changed = false;

@@ -61,16 +61,13 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
   late List<String> _sections;
   late final TextEditingController _title;
   late final TextEditingController _body;
-  final _titleFocus = FocusNode();
-  final _bodyFocus = FocusNode();
 
-  /// When this window last saved a change. Copies sent back by the main
-  /// window right after that are echoes of older keystrokes; applying them
-  /// made ticks and text flick back for a moment.
-  DateTime _lastLocalEdit = DateTime.fromMillisecondsSinceEpoch(0);
-  Note? _heldBack;
-  Timer? _heldBackTimer;
-  static const _echoWindow = Duration(milliseconds: 1500);
+  /// Saves sent to the main window that it hasn't answered yet. While any
+  /// are open, copies the main window sends out may be from before them;
+  /// applying those made ticks and text flick back. The answer to the last
+  /// save is the main window's full, current note, so nothing from other
+  /// devices is lost by waiting for it.
+  int _openSaves = 0;
   final Map<String, FocusNode> _checklistFocusNodes = {};
   WindowController? _windowController;
   bool _rolledUp = false;
@@ -92,11 +89,8 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
   void dispose() {
     unawaited(_windowController?.setWindowMethodHandler(null));
     windowManager.removeListener(this);
-    _heldBackTimer?.cancel();
     _title.dispose();
     _body.dispose();
-    _titleFocus.dispose();
-    _bodyFocus.dispose();
     for (final node in _checklistFocusNodes.values) {
       node.dispose();
     }
@@ -112,7 +106,7 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
           final note = Note.fromJson(
             Map<String, dynamic>.from(call.arguments as Map),
           );
-          await _replaceFromMainWindow(note);
+          if (_openSaves == 0) await _replaceFromMainWindow(note);
           return true;
         case 'sticky-sections':
           final names = (call.arguments as List).cast<String>();
@@ -133,25 +127,8 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
 
   Future<void> _replaceFromMainWindow(Note note) async {
     if (!mounted || note.id != _note.id) return;
-    final sinceEdit = DateTime.now().difference(_lastLocalEdit);
-    if (sinceEdit < _echoWindow) {
-      // Keep only the newest copy and apply it once typing pauses, so a
-      // change from another device still shows up.
-      _heldBack = note;
-      _heldBackTimer?.cancel();
-      _heldBackTimer = Timer(_echoWindow - sinceEdit, () {
-        final held = _heldBack;
-        _heldBack = null;
-        if (held != null) unawaited(_replaceFromMainWindow(held));
-      });
-      return;
-    }
-    if (!_titleFocus.hasFocus && _title.text != note.title) {
-      _title.text = note.title;
-    }
-    if (!_bodyFocus.hasFocus && _body.text != note.body) {
-      _body.text = note.body;
-    }
+    _setText(_title, note.title);
+    _setText(_body, note.body);
     if (note.isAlwaysOnTop != _note.isAlwaysOnTop) {
       await windowManager.setAlwaysOnTop(note.isAlwaysOnTop);
     }
@@ -184,11 +161,36 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
       isAlwaysOnTop: isAlwaysOnTop,
     );
     if (!mounted) return;
-    _lastLocalEdit = DateTime.now();
     setState(() => _note = next);
-    await _channel.invokeMethod(
-      'sticky-note-updated',
-      next.toJson(),
+    _openSaves++;
+    Object? answer;
+    try {
+      answer = await _channel.invokeMethod(
+        'sticky-note-updated',
+        next.toJson(),
+      );
+    } finally {
+      _openSaves--;
+    }
+    if (_openSaves == 0 && answer is Map) {
+      await _replaceFromMainWindow(
+        Note.fromJson(Map<String, dynamic>.from(answer)),
+      );
+    }
+  }
+
+  /// Puts [text] in a field without moving the cursor more than needed.
+  static void _setText(TextEditingController field, String text) {
+    if (field.text == text) return;
+    final selection = field.selection;
+    field.value = TextEditingValue(
+      text: text,
+      selection: selection.isValid
+          ? TextSelection(
+              baseOffset: selection.baseOffset.clamp(0, text.length),
+              extentOffset: selection.extentOffset.clamp(0, text.length),
+            )
+          : TextSelection.collapsed(offset: text.length),
     );
   }
 
@@ -306,7 +308,9 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
     for (final section in _sections) {
       final items = all
           .where(
-            (item) => item.sectionId?.toLowerCase() == section.toLowerCase(),
+            (item) =>
+                !used.contains(item.id) &&
+                item.sectionId?.toLowerCase() == section.toLowerCase(),
           )
           .toList();
       if (items.isEmpty) continue;
@@ -499,7 +503,6 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
                     children: [
                       TextField(
                         controller: _title,
-                        focusNode: _titleFocus,
                         onChanged: (value) => _save(title: value),
                         style: const TextStyle(
                           color: Colors.black87,
@@ -528,7 +531,6 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
                                 height: _note.type == NoteType.full ? 120 : 190,
                                 child: TextField(
                                   controller: _body,
-                                  focusNode: _bodyFocus,
                                   onChanged: (value) => _save(body: value),
                                   expands: true,
                                   maxLines: null,
