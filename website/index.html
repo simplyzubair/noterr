@@ -7,13 +7,13 @@
 <meta name="description" content="Download the latest Noterr for Windows and Android.">
 <style>
   :root {
-    --bg: #f4f6f8; --card: #ffffff; --text: #1d2330; --muted: #5b6475;
-    --accent: #00696b; --accent-text: #ffffff; --border: #dde2e8;
+--bg: #f3f7f6; --card: #ffffff; --text: #1d2928; --muted: #667572;
+--accent: #087f78; --accent-text: #ffffff; --border: #dce7e4;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #12151b; --card: #1b2029; --text: #e8ebf0; --muted: #9aa3b2;
-      --accent: #4fd1c5; --accent-text: #08201f; --border: #2a313d;
+--bg: #101817; --card: #192321; --text: #edf4f1; --muted: #a1b2ad;
+--accent: #55c5ae; --accent-text: #09231d; --border: #30403b;
     }
   }
   * { box-sizing: border-box; }
@@ -23,12 +23,8 @@
     font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     padding: 24px 16px;
   }
-  main { width: 100%; max-width: 520px; text-align: center; }
-  .logo {
-    width: 72px; height: 72px; margin: 0 auto 16px; border-radius: 20px;
-    background: var(--accent); color: var(--accent-text);
-    display: flex; align-items: center; justify-content: center; font-size: 36px; font-weight: 700;
-  }
+main { width: 100%; max-width: 520px; text-align: center; }
+.logo { width: 76px; height: 76px; margin: 0 auto 16px; border-radius: 22px; }
   h1 { margin: 0 0 4px; font-size: 2rem; }
   .tag { color: var(--muted); margin: 0 0 28px; }
   .cards { display: grid; gap: 14px; }
@@ -64,11 +60,11 @@
   .copy.copied { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
   footer { margin-top: 28px; color: var(--muted); font-size: .85rem; }
   footer a { color: var(--accent); }
-</style>
+  </style>
 </head>
 <body>
 <main>
-  <div class="logo" aria-hidden="true">N</div>
+  <img class="logo" src="/noterr_brand.png" alt="">
   <h1>Noterr</h1>
   <p class="tag" id="version">Sticky notes and daily to-dos, synced.</p>
 

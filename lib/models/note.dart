@@ -50,6 +50,7 @@ class ChecklistItem {
     this.planId,
     this.planItemId,
     this.scheduledFor,
+    this.sectionId,
   }) : id = id ?? _uuid.v4();
 
   factory ChecklistItem.fromJson(Map<String, dynamic> json) => ChecklistItem(
@@ -72,6 +73,7 @@ class ChecklistItem {
         scheduledFor: json['scheduledFor'] == null
             ? null
             : DateTime.tryParse(json['scheduledFor'] as String),
+        sectionId: json['sectionId'] as String?,
       );
 
   final String id;
@@ -88,6 +90,7 @@ class ChecklistItem {
   final String? planId;
   final String? planItemId;
   final DateTime? scheduledFor;
+  final String? sectionId;
 
   bool get isFromPlan => planId != null && planItemId != null;
 
@@ -104,6 +107,8 @@ class ChecklistItem {
     String? planId,
     String? planItemId,
     DateTime? scheduledFor,
+    String? sectionId,
+    bool clearSectionId = false,
   }) =>
       ChecklistItem(
         id: id,
@@ -120,6 +125,7 @@ class ChecklistItem {
         planId: planId ?? this.planId,
         planItemId: planItemId ?? this.planItemId,
         scheduledFor: scheduledFor ?? this.scheduledFor,
+        sectionId: clearSectionId ? null : sectionId ?? this.sectionId,
       );
 
   Map<String, dynamic> toJson() => {
@@ -134,6 +140,7 @@ class ChecklistItem {
         'planId': planId,
         'planItemId': planItemId,
         'scheduledFor': scheduledFor?.toIso8601String(),
+        'sectionId': sectionId,
       };
 }
 
@@ -296,7 +303,8 @@ class Note {
       checklist: ((json['checklist'] as List?) ?? const [])
           .whereType<Map>()
           .map(
-              (item) => ChecklistItem.fromJson(Map<String, dynamic>.from(item)))
+            (item) => ChecklistItem.fromJson(Map<String, dynamic>.from(item)),
+          )
           .toList(),
       deletedChecklistItemKeys:
           ((json['deletedChecklistItemKeys'] as List?) ?? const [])
@@ -309,8 +317,9 @@ class Note {
           : DateTime.tryParse(json['bodyClearedAt'] as String)?.toUtc(),
       attachments: ((json['attachments'] as List?) ?? const [])
           .whereType<Map>()
-          .map((item) =>
-              NoteAttachment.fromJson(Map<String, dynamic>.from(item)))
+          .map(
+            (item) => NoteAttachment.fromJson(Map<String, dynamic>.from(item)),
+          )
           .toList(),
       reminder: NoteReminder.fromJson(
         json['reminder'] == null

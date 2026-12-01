@@ -310,11 +310,27 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 children: [
                   Text(
                     'Settings',
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(height: 12),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.segment),
+                    title: const Text('To-do sections'),
+                    subtitle: Text(
+                      widget.controller.taskSections.isEmpty
+                          ? 'No sections yet'
+                          : widget.controller.taskSections.join(' · '),
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () async {
+                      Navigator.of(context).pop();
+                      await _editTaskSections();
+                    },
+                  ),
                   _SyncStatusTile(controller: widget.controller),
                   // ── Obsidian Sync ──────────────────────────────────────────
                   _ObsidianStatusTile(
@@ -350,6 +366,126 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           },
         );
       },
+    );
+  }
+
+  Future<void> _editTaskSections() async {
+    final controller = widget.controller;
+    final names = List<String>.from(controller.taskSections);
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, refresh) => AlertDialog(
+          title: const Text('To-do sections'),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < names.length; i++)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(names[i]),
+                    trailing: IconButton(
+                      tooltip: 'Delete section',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () async {
+                        names.removeAt(i);
+                        await controller.setTaskSections(names);
+                        refresh(() {});
+                      },
+                    ),
+                    onTap: () async {
+                      final field = TextEditingController(text: names[i]);
+                      final value = await showDialog<String>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('Rename section'),
+                          content: TextField(
+                            controller: field,
+                            autofocus: true,
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx),
+                              child: const Text('Cancel'),
+                            ),
+                            TextButton(
+                              onPressed: () =>
+                                  Navigator.pop(ctx, field.text.trim()),
+                              child: const Text('Save'),
+                            ),
+                          ],
+                        ),
+                      );
+                      field.dispose();
+                      if (value != null &&
+                          value.isNotEmpty &&
+                          !names.asMap().entries.any(
+                                (e) =>
+                                    e.key != i &&
+                                    e.value.toLowerCase() ==
+                                        value.toLowerCase(),
+                              )) {
+                        await controller.renameTaskSection(names[i], value);
+                        names[i] = value;
+                        await controller.setTaskSections(names);
+                        refresh(() {});
+                      }
+                    },
+                  ),
+                TextButton.icon(
+                  onPressed: () async {
+                    final field = TextEditingController();
+                    final value = await showDialog<String>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Add section'),
+                        content: TextField(
+                          controller: field,
+                          autofocus: true,
+                          decoration: const InputDecoration(
+                            hintText: 'Fitness',
+                          ),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: const Text('Cancel'),
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                Navigator.pop(ctx, field.text.trim()),
+                            child: const Text('Add'),
+                          ),
+                        ],
+                      ),
+                    );
+                    field.dispose();
+                    if (value != null &&
+                        value.isNotEmpty &&
+                        !names.any(
+                          (n) => n.toLowerCase() == value.toLowerCase(),
+                        )) {
+                      names.add(value);
+                      await controller.setTaskSections(names);
+                      refresh(() {});
+                    }
+                  },
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add section'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Done'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -997,10 +1133,19 @@ class _ItemEditorState extends State<_ItemEditor> {
     super.dispose();
   }
 
-  Future<void> _addChecklistItem([ChecklistItem? after]) async {
+  Future<void> _addChecklistItem(
+      {ChecklistItem? after, String? sectionId}) async {
     final next = after == null
         ? await widget.controller.addChecklistItem(widget.note)
         : await widget.controller.addChecklistItemAfter(widget.note, after);
+    if (sectionId != null) {
+      await widget.controller.updateChecklistItem(
+        widget.note,
+        next,
+        next.text,
+        sectionId: sectionId,
+      );
+    }
     setState(() => _pendingFocusId = next.id);
   }
 
@@ -1014,6 +1159,80 @@ class _ItemEditorState extends State<_ItemEditor> {
     }
     return node;
   }
+
+  List<Widget> _sectionedTaskRows(Note note) {
+    final sections = widget.controller.taskSections;
+    final rows = <Widget>[];
+    final assigned = <String>{};
+    for (final section in sections) {
+      final items = note.checklist
+          .where(
+            (item) => item.sectionId?.toLowerCase() == section.toLowerCase(),
+          )
+          .toList();
+      if (items.isEmpty) continue;
+      assigned.addAll(items.map((item) => item.id));
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 4),
+          child: Text(
+            section.toUpperCase(),
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  letterSpacing: 1.1,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+        ),
+      );
+      rows.addAll(items.map(_taskRow));
+    }
+    final remaining =
+        note.checklist.where((item) => !assigned.contains(item.id)).toList();
+    if (remaining.isNotEmpty) {
+      if (sections.isNotEmpty) {
+        rows.add(
+          const Padding(
+            padding: EdgeInsets.only(top: 10, bottom: 4),
+            child: Text(
+              'UNSECTIONED',
+              style: TextStyle(
+                fontSize: 11,
+                letterSpacing: 1.1,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        );
+      }
+      rows.addAll(remaining.map(_taskRow));
+    }
+    return rows;
+  }
+
+  Widget _taskRow(ChecklistItem item) => _ChecklistRow(
+        key: ValueKey(item.id),
+        item: item,
+        taskSections: widget.controller.taskSections,
+        planTitle: widget.controller.planById(item.planId)?.title,
+        focusNode: _focusNodeFor(item),
+        onToggle: () =>
+            widget.controller.toggleChecklistItem(widget.note, item),
+        onText: (text) =>
+            widget.controller.updateChecklistItem(widget.note, item, text),
+        onSection: (section) => widget.controller.updateChecklistItem(
+          widget.note,
+          item,
+          item.text,
+          sectionId: section,
+          changeSection: true,
+        ),
+        onEnter: () => _addChecklistItem(after: item),
+        onFocus: () => widget.controller.toggleFocusTask(widget.note, item),
+        onReminder: () => _pickReminder(item),
+        onRemove: () =>
+            widget.controller.removeChecklistItem(widget.note, item),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -1087,6 +1306,33 @@ class _ItemEditorState extends State<_ItemEditor> {
                   ),
                 if (note.supportsChecklist) ...[
                   const SizedBox(height: 8),
+                  if (widget.controller.taskSections.isNotEmpty)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: PopupMenuButton<String?>(
+                        tooltip: 'Add task to section',
+                        onSelected: (section) => _addChecklistItem(
+                          sectionId:
+                              section == '__unsectioned__' ? null : section,
+                        ),
+                        itemBuilder: (context) => [
+                          const PopupMenuItem<String?>(
+                            value: '__unsectioned__',
+                            child: Text('Unsectioned'),
+                          ),
+                          ...widget.controller.taskSections.map(
+                            (section) => PopupMenuItem<String?>(
+                              value: section,
+                              child: Text(section),
+                            ),
+                          ),
+                        ],
+                        child: const Padding(
+                          padding: EdgeInsets.all(8),
+                          child: Text('+ Add task to section'),
+                        ),
+                      ),
+                    ),
                   if (note.checklist.isEmpty)
                     FilledButton.icon(
                       onPressed: () => _addChecklistItem(),
@@ -1094,32 +1340,7 @@ class _ItemEditorState extends State<_ItemEditor> {
                       label: const Text('Add first task'),
                     )
                   else
-                    ...note.checklist.map(
-                      (item) => _ChecklistRow(
-                        key: ValueKey(item.id),
-                        item: item,
-                        planTitle:
-                            widget.controller.planById(item.planId)?.title,
-                        focusNode: _focusNodeFor(item),
-                        onToggle: () => widget.controller.toggleChecklistItem(
-                          note,
-                          item,
-                        ),
-                        onText: (text) => widget.controller.updateChecklistItem(
-                          note,
-                          item,
-                          text,
-                        ),
-                        onEnter: () => _addChecklistItem(item),
-                        onFocus: () => widget.controller.toggleFocusTask(
-                          note,
-                          item,
-                        ),
-                        onReminder: () => _pickReminder(item),
-                        onRemove: () =>
-                            widget.controller.removeChecklistItem(note, item),
-                      ),
-                    ),
+                    ..._sectionedTaskRows(note),
                   const SizedBox(height: 8),
                   TextButton.icon(
                     onPressed: () => _addChecklistItem(),
@@ -1317,10 +1538,12 @@ class _ChecklistRow extends StatefulWidget {
   const _ChecklistRow({
     super.key,
     required this.item,
+    required this.taskSections,
     required this.planTitle,
     required this.focusNode,
     required this.onToggle,
     required this.onText,
+    required this.onSection,
     required this.onEnter,
     required this.onFocus,
     required this.onReminder,
@@ -1328,10 +1551,12 @@ class _ChecklistRow extends StatefulWidget {
   });
 
   final ChecklistItem item;
+  final List<String> taskSections;
   final String? planTitle;
   final FocusNode focusNode;
   final VoidCallback onToggle;
   final ValueChanged<String> onText;
+  final ValueChanged<String?> onSection;
   final VoidCallback onEnter;
   final VoidCallback onFocus;
   final VoidCallback onReminder;
@@ -1428,6 +1653,26 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                   runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
+                    if (widget.taskSections.isNotEmpty)
+                      PopupMenuButton<String?>(
+                        tooltip: 'Move task to section',
+                        onSelected: (section) => widget.onSection(
+                          section == '__unsectioned__' ? null : section,
+                        ),
+                        itemBuilder: (context) => [
+                          const PopupMenuItem<String?>(
+                            value: '__unsectioned__',
+                            child: Text('Unsectioned'),
+                          ),
+                          ...widget.taskSections.map(
+                            (s) => PopupMenuItem<String?>(
+                              value: s,
+                              child: Text(s),
+                            ),
+                          ),
+                        ],
+                        child: const _TaskMetaText('Section'),
+                      ),
                     if (widget.planTitle != null)
                       _PlanTaskMeta(widget.planTitle!),
                     _TinyTaskAction(

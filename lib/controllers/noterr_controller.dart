@@ -20,6 +20,7 @@ enum PlanOccurrenceStatus { upcoming, today, completed, missed }
 
 const _templateBoardName = 'System';
 const _templateNoteTitle = '__noterr_templates_v1';
+const _taskSectionsNoteTitle = '__noterr_task_sections_v1';
 const _planBoardName = 'Plans';
 const _planTag = 'noterr-plan-v1';
 const Map<String, List<String>> _defaultTemplates = {
@@ -39,14 +40,7 @@ const Map<String, List<String>> _defaultTemplates = {
     'List essentials',
     'Buy only what is needed',
   ],
-  'prayer': [
-    'Fajr',
-    'Dhuhr',
-    'Asr',
-    'Maghrib',
-    'Isha',
-    'Quran / reflection',
-  ],
+  'prayer': ['Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha', 'Quran / reflection'],
   'project': [
     'Define next milestone',
     'Pick one blocker',
@@ -56,10 +50,7 @@ const Map<String, List<String>> _defaultTemplates = {
 };
 
 class DueChecklistReminder {
-  const DueChecklistReminder({
-    required this.note,
-    required this.item,
-  });
+  const DueChecklistReminder({required this.note, required this.item});
 
   final Note note;
   final ChecklistItem item;
@@ -116,6 +107,70 @@ class NoterrController extends ChangeNotifier {
   SyncState get syncState => _syncState;
   String? get error => _error;
   String get deviceId => _deviceId;
+  List<String> get taskSections {
+    final note = _notes
+        .where((n) => n.title == _taskSectionsNoteTitle && !n.isDeleted)
+        .firstOrNull;
+    if (note == null) return const [];
+    try {
+      return List.unmodifiable(
+        (jsonDecode(note.body) as List).whereType<String>(),
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> setTaskSections(List<String> sections) async {
+    final taskSections = sections
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toSet()
+        .toList();
+    final validIds = taskSections.map((s) => s.toLowerCase()).toSet();
+    for (final note in _notes.where((n) => n.supportsChecklist)) {
+      var changed = false;
+      final items = note.checklist.map((item) {
+        final section = item.sectionId;
+        if (section != null && !validIds.contains(section.toLowerCase())) {
+          changed = true;
+          return item.copyWith(clearSectionId: true);
+        }
+        return item;
+      }).toList();
+      if (changed) {
+        await updateNote(note.copyWith(checklist: items));
+      }
+    }
+    final existing = _notes
+        .where((n) => n.title == _taskSectionsNoteTitle && !n.isDeleted)
+        .firstOrNull;
+    final note = (existing ??
+            Note.blank(_deviceId, type: NoteType.note).copyWith(
+              title: _taskSectionsNoteTitle,
+              boardName: _templateBoardName,
+              isArchived: true,
+              popOnDesktop: false,
+              showOnMobileWidget: false,
+            ))
+        .copyWith(body: jsonEncode(taskSections));
+    await updateNote(note);
+  }
+
+  Future<void> renameTaskSection(String oldName, String newName) async {
+    for (final note in _notes.where((n) => n.supportsChecklist)) {
+      var changed = false;
+      final items = note.checklist.map((item) {
+        if (item.sectionId?.toLowerCase() == oldName.toLowerCase()) {
+          changed = true;
+          return item.copyWith(sectionId: newName);
+        }
+        return item;
+      }).toList();
+      if (changed) await updateNote(note.copyWith(checklist: items));
+    }
+  }
+
   String? get syncAccountId => _remote.currentUserId;
   DateTime? get lastSyncAt => _lastSyncAt;
   DateTime? get lastPushAt => _lastPushAt;
@@ -124,7 +179,8 @@ class NoterrController extends ChangeNotifier {
   int get lastPushedCount => _lastPushedCount;
 
   /// Returns true if this device has never set a PIN / passphrase.
-  Future<bool> isFirstTimeSetup() => _localVault.hasSavedPassphrase().then((v) => !v);
+  Future<bool> isFirstTimeSetup() =>
+      _localVault.hasSavedPassphrase().then((v) => !v);
 
   // ── Obsidian sync ──────────────────────────────────────────────────────────
   ObsidianSyncService get obsidian => _obsidian;
@@ -372,8 +428,9 @@ class NoterrController extends ChangeNotifier {
   List<String> get allBoards {
     final boards = _notes
         .where((note) => !note.isDeleted)
-        .map((note) =>
-            note.boardName.trim().isEmpty ? 'Personal' : note.boardName)
+        .map(
+          (note) => note.boardName.trim().isEmpty ? 'Personal' : note.boardName,
+        )
         .toSet()
         .toList();
     if (boards.isEmpty) boards.add('Personal');
@@ -432,9 +489,7 @@ class NoterrController extends ChangeNotifier {
         }
       }
     }
-    reminders.sort(
-      (a, b) => a.item.reminderAt!.compareTo(b.item.reminderAt!),
-    );
+    reminders.sort((a, b) => a.item.reminderAt!.compareTo(b.item.reminderAt!));
     return reminders;
   }
 
@@ -580,9 +635,8 @@ class NoterrController extends ChangeNotifier {
   /// dropped.
   Future<void> savePlannedTasks(List<String> texts) async {
     final board = await ensurePlannedDayNote();
-    final carried = board.checklist
-        .where((item) => !_isOwnPlannedTask(item))
-        .toList();
+    final carried =
+        board.checklist.where((item) => !_isOwnPlannedTask(item)).toList();
     final seen = carried.map((i) => i.text.trim().toLowerCase()).toSet();
     final ownByText = {
       for (final item in board.checklist.where(_isOwnPlannedTask))
@@ -818,7 +872,9 @@ class NoterrController extends ChangeNotifier {
   }
 
   Future<ChecklistItem> addChecklistItemAfter(
-      Note note, ChecklistItem item) async {
+    Note note,
+    ChecklistItem item,
+  ) async {
     final next = ChecklistItem(text: '');
     final items = [...note.checklist];
     final index = items.indexWhere((current) => current.id == item.id);
@@ -842,14 +898,20 @@ class NoterrController extends ChangeNotifier {
   Future<void> updateChecklistItem(
     Note note,
     ChecklistItem item,
-    String text,
-  ) {
+    String text, {
+    String? sectionId,
+    bool changeSection = false,
+  }) {
     return updateNote(
       note.copyWith(
         checklist: note.checklist
             .map(
               (current) => current.id == item.id
-                  ? current.copyWith(text: text)
+                  ? current.copyWith(
+                      text: text,
+                      sectionId: sectionId,
+                      clearSectionId: changeSection && sectionId == null,
+                    )
                   : current,
             )
             .toList(),
@@ -1057,8 +1119,7 @@ class NoterrController extends ChangeNotifier {
       // in to a new, empty account. If this device already has notes, refuse
       // a PIN that can't open them.
       if (await _localVault.hasVault() &&
-          await _loadWithOtherSalt(cleanPassphrase, '', [cachedSalt]) ==
-              null) {
+          await _loadWithOtherSalt(cleanPassphrase, '', [cachedSalt]) == null) {
         throw StateError('Wrong PIN.');
       }
 
@@ -1068,10 +1129,7 @@ class NoterrController extends ChangeNotifier {
           cachedSalt ?? await _localVault.getOrCreateLocalSalt();
       final String cloudSalt;
       try {
-        await _remote.openSyncProfile(
-          cleanPassphrase,
-          vaultSalt: fallbackSalt,
-        );
+        await _remote.openSyncProfile(cleanPassphrase, vaultSalt: fallbackSalt);
         cloudSalt = await _remote.getOrCreateVaultSalt();
       } catch (_) {
         // Sync server unreachable (offline, server down). Open this device's
@@ -1128,9 +1186,16 @@ class NoterrController extends ChangeNotifier {
       // normal for the second device to join sync. Open the vault with the
       // salt it was written with, then re-lock it under the cloud's salt and
       // upload everything, instead of starting this device empty.
-      final migrated = await _loadWithOtherSalt(passphrase, salt, migrateFromSalts);
+      final migrated = await _loadWithOtherSalt(
+        passphrase,
+        salt,
+        migrateFromSalts,
+      );
       if (migrated != null) {
-        snapshot = LocalVaultSnapshot(notes: migrated.notes, lastPulledAt: null);
+        snapshot = LocalVaultSnapshot(
+          notes: migrated.notes,
+          lastPulledAt: null,
+        );
         _dirtyNoteIds.addAll(migrated.notes.map((note) => note.id));
       } else {
         snapshot = const LocalVaultSnapshot(notes: [], lastPulledAt: null);
@@ -1157,8 +1222,10 @@ class NoterrController extends ChangeNotifier {
     ]) {
       if (candidate == null || !tried.add(candidate)) continue;
       try {
-        final key =
-            await VaultCrypto.deriveKey(passphrase: passphrase, salt: candidate);
+        final key = await VaultCrypto.deriveKey(
+          passphrase: passphrase,
+          salt: candidate,
+        );
         return await _localVault.load(key);
       } catch (_) {
         // Not this one.
@@ -1316,6 +1383,7 @@ class NoterrController extends ChangeNotifier {
 
   bool _isObsidianExportable(Note note) =>
       !_isDailyBoard(note) &&
+      note.title != _taskSectionsNoteTitle &&
       note.boardName != 'History' &&
       note.boardName != weeklySummaryBoard;
 
@@ -1401,7 +1469,7 @@ class NoterrController extends ChangeNotifier {
       // Merge new body lines
       if (result.addedBodyLines.isNotEmpty) {
         final extra = result.addedBodyLines.join('\n');
-        final body  = updated.body.trim();
+        final body = updated.body.trim();
         updated = updated.copyWith(
           body: body.isEmpty ? extra : '$body\n\n$extra',
         );
@@ -1411,8 +1479,9 @@ class NoterrController extends ChangeNotifier {
       // Add new tasks, but never one deleted in Noterr: the file still has
       // it after a restart or an update, and it kept coming back.
       final newItems = result.addedTasks
-          .where((t) =>
-              !deletedKeys.contains('text:${t.text.trim().toLowerCase()}'))
+          .where(
+            (t) => !deletedKeys.contains('text:${t.text.trim().toLowerCase()}'),
+          )
           .map((t) => ChecklistItem(text: t.text, done: t.done))
           .toList();
       if (newItems.isNotEmpty) {
@@ -1424,7 +1493,9 @@ class NoterrController extends ChangeNotifier {
       // Take a tick or untick from Obsidian only when the file was written
       // after the task last changed here. An older file would undo a tick.
       if (result.updatedTasks.isNotEmpty) {
-        final byText = {for (final t in result.updatedTasks) t.text.toLowerCase(): t};
+        final byText = {
+          for (final t in result.updatedTasks) t.text.toLowerCase(): t,
+        };
         final checklist = updated.checklist.map((item) {
           final obsTask = byText[item.text.trim().toLowerCase()];
           if (obsTask == null) return item;
@@ -1499,10 +1570,7 @@ class NoterrController extends ChangeNotifier {
 
   Future<void> softDeleteNote(Note note) {
     return updateNote(
-      note.copyWith(
-        isDeleted: true,
-        deletedAt: DateTime.now().toUtc(),
-      ),
+      note.copyWith(isDeleted: true, deletedAt: DateTime.now().toUtc()),
     );
   }
 
@@ -1569,9 +1637,11 @@ class NoterrController extends ChangeNotifier {
       await _rollDailyBoardIfNeeded();
       await _materializePlanItemsForToday();
       final notesToPush = _notes
-          .where((note) =>
-              _dirtyNoteIds.contains(note.id) ||
-              (fullSync && !remoteIds.contains(note.id)))
+          .where(
+            (note) =>
+                _dirtyNoteIds.contains(note.id) ||
+                (fullSync && !remoteIds.contains(note.id)),
+          )
           .toList();
       var pushed = 0;
       for (final note in notesToPush) {
@@ -1719,8 +1789,10 @@ class NoterrController extends ChangeNotifier {
       ...winner.deletedChecklistItemKeys,
       ...other.deletedChecklistItemKeys,
     }.where((key) => key.trim().isNotEmpty).toSet();
-    final checklist =
-        mergeChecklists([winner.checklist, other.checklist], deletedKeys);
+    final checklist = mergeChecklists([
+      winner.checklist,
+      other.checklist,
+    ], deletedKeys);
     final Note merged;
     if (!_isDailyBoard(winner)) {
       // A day that already ended on one device: keep its newest ticks.
@@ -1816,10 +1888,7 @@ class NoterrController extends ChangeNotifier {
 
   static List<String> _itemKeys(ChecklistItem item) {
     final text = item.text.trim().toLowerCase();
-    return [
-      if (text.isNotEmpty) 'text:$text',
-      'id:${item.id}',
-    ];
+    return [if (text.isNotEmpty) 'text:$text', 'id:${item.id}'];
   }
 
   bool _isFutureDailyBoard(Note note) {
@@ -1846,9 +1915,7 @@ class NoterrController extends ChangeNotifier {
       }
       carryTasks.addAll(
         board.checklist
-            .where(
-              (item) => !item.done && item.text.trim().isNotEmpty,
-            )
+            .where((item) => !item.done && item.text.trim().isNotEmpty)
             .map((item) => item.copyWith(carriedFrom: board.dayKey.toUtc())),
       );
       await _persistAndPush(
@@ -1875,15 +1942,13 @@ class NoterrController extends ChangeNotifier {
       final today = todayTodoNote ?? _newTodayBoard(now);
       final existingTexts =
           today.checklist.map((item) => item.text.trim().toLowerCase()).toSet();
-      final mergedBody = _mergeBodyParts([
-        today.body,
-        ...carryBodies,
-      ]);
+      final mergedBody = _mergeBodyParts([today.body, ...carryBodies]);
       final mergedTasks = [
         ...today.checklist,
         ...carryTasks
-            .where((item) =>
-                !existingTexts.contains(item.text.trim().toLowerCase()))
+            .where(
+              (item) => !existingTexts.contains(item.text.trim().toLowerCase()),
+            )
             .map(
               (item) => ChecklistItem(
                 text: item.text,
@@ -1955,8 +2020,9 @@ class NoterrController extends ChangeNotifier {
           day.day != from.day) {
         return false;
       }
-      final sameTask = note.checklist
-          .where((source) => source.text.trim().toLowerCase() == text);
+      final sameTask = note.checklist.where(
+        (source) => source.text.trim().toLowerCase() == text,
+      );
       if (sameTask.any((source) => source.done)) return true;
       // Deleted there, and not written again afterwards.
       return sameTask.isEmpty &&
@@ -2154,10 +2220,7 @@ class NoterrController extends ChangeNotifier {
     return merged.join('\n\n');
   }
 
-  List<String> _deletedChecklistKeys(
-    Note note,
-    Iterable<ChecklistItem> items,
-  ) {
+  List<String> _deletedChecklistKeys(Note note, Iterable<ChecklistItem> items) {
     final keys = note.deletedChecklistItemKeys
         .where((key) => key.trim().isNotEmpty)
         .toSet();
@@ -2169,10 +2232,7 @@ class NoterrController extends ChangeNotifier {
 
   List<String> _checklistItemKeys(ChecklistItem item) {
     final text = item.text.trim().toLowerCase();
-    return [
-      if (text.isNotEmpty) 'text:$text',
-      'id:${item.id}',
-    ];
+    return [if (text.isNotEmpty) 'text:$text', 'id:${item.id}'];
   }
 
   List<String> _reviveChecklistText(List<String> deletedKeys, String text) {
