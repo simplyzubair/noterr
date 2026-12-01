@@ -1907,12 +1907,22 @@ class NoterrController extends ChangeNotifier {
     final carryTasks = <ChecklistItem>[];
     final carryBodies = <String>[];
     DateTime? bodyClearedAt;
+    final missed = staleBoards.isEmpty && todayTodoNote == null;
+    final bodySources = missed
+        ? _notes
+            .where(
+              (note) =>
+                  !note.isDeleted &&
+                  note.isArchived &&
+                  note.boardName == 'History' &&
+                  note.dayKey.isBefore(_dayOnly(now)),
+            )
+            .toList()
+        : staleBoards;
+    final body = bodyToCarry(bodySources, todayTodoNote, now);
+    if (body != null) carryBodies.add(body);
     for (final board in staleBoards) {
       bodyClearedAt = _latestDate(bodyClearedAt, board.bodyClearedAt);
-      final body = board.body.trim();
-      if (body.isNotEmpty && !_wasBodyClearedAfter(board, bodyClearedAt)) {
-        carryBodies.add(body);
-      }
       carryTasks.addAll(
         board.checklist
             .where((item) => !item.done && item.text.trim().isNotEmpty)
@@ -1931,11 +1941,8 @@ class NoterrController extends ChangeNotifier {
         ),
       );
     }
-    if (staleBoards.isEmpty && todayTodoNote == null) {
+    if (missed) {
       carryTasks.addAll(_missedCarryTasksFromLatestHistory(now));
-      bodyClearedAt = _latestDate(bodyClearedAt, _latestBodyClearedAt());
-      final body = _missedCarryBodyFromLatestHistory(now, bodyClearedAt);
-      if (body != null) carryBodies.add(body);
     }
 
     if (carryTasks.isNotEmpty || carryBodies.isNotEmpty) {
@@ -2062,23 +2069,49 @@ class NoterrController extends ChangeNotifier {
         .toList();
   }
 
-  String? _missedCarryBodyFromLatestHistory(
-    DateTime now,
-    DateTime? bodyClearedAt,
-  ) {
-    final latestHistory = _notes.where((note) {
-      return !note.isDeleted &&
-          note.isArchived &&
-          note.boardName == 'History' &&
-          note.supportsBody &&
-          !_wasBodyClearedAfter(note, bodyClearedAt) &&
-          note.dayKey.isBefore(_dayOnly(now)) &&
-          note.body.trim().isNotEmpty;
-    }).toList()
-      ..sort(_byDayThenCreatedDesc);
-
-    if (latestHistory.isEmpty) return null;
-    return latestHistory.first.body.trim();
+  /// The "Today notes" text to copy into a new day, or null.
+  ///
+  /// Only the most recent earlier day counts. If its text was deleted, it
+  /// stays deleted: an older day's text never comes back. Text the user
+  /// deleted from today's board isn't copied in again either.
+  @visibleForTesting
+  static String? bodyToCarry(List<Note> earlier, Note? today, DateTime now) {
+    final startOfToday = DateTime(now.year, now.month, now.day);
+    final clearedToday = today?.bodyClearedAt;
+    if (clearedToday != null &&
+        !clearedToday.toLocal().isBefore(startOfToday)) {
+      return null;
+    }
+    final days = earlier
+        .where(
+          (note) =>
+              !note.isDeleted &&
+              note.supportsBody &&
+              note.dayKey.isBefore(startOfToday),
+        )
+        .toList();
+    if (days.isEmpty) return null;
+    final lastDay =
+        days.map((note) => note.dayKey).reduce((a, b) => a.isAfter(b) ? a : b);
+    final boards = days.where((note) => note.dayKey == lastDay).toList();
+    // On that day, a copy last saved before the text was deleted (on any
+    // device) is old and doesn't count.
+    final clearedAt = boards
+        .map((note) => note.bodyClearedAt)
+        .whereType<DateTime>()
+        .fold<DateTime?>(
+          null,
+          (a, b) => a == null || b.isAfter(a) ? b : a,
+        );
+    final seen = <String>{};
+    final parts = <String>[];
+    for (final board in boards) {
+      final text = board.body.trim();
+      if (text.isEmpty) continue;
+      if (clearedAt != null && !board.updatedAt.isAfter(clearedAt)) continue;
+      if (seen.add(text.toLowerCase())) parts.add(text);
+    }
+    return parts.isEmpty ? null : parts.join('\n\n');
   }
 
   Future<void> _mergeDuplicateTodayBoards(DateTime now) async {
@@ -2247,13 +2280,6 @@ class NoterrController extends ChangeNotifier {
     if (clearedAt == null) return false;
     // Body was cleared after the marker if bodyClearedAt is at or after marker.
     return !clearedAt.isBefore(marker);
-  }
-
-  DateTime? _latestBodyClearedAt() {
-    return _notes
-        .map((note) => note.bodyClearedAt)
-        .whereType<DateTime>()
-        .fold<DateTime?>(null, _latestDate);
   }
 
   DateTime? _latestDate(DateTime? current, DateTime? candidate) {

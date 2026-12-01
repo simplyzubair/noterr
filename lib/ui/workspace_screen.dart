@@ -1192,19 +1192,7 @@ class _ItemEditorState extends State<_ItemEditor> {
           .toList();
       if (items.isEmpty) continue;
       assigned.addAll(items.map((item) => item.id));
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.only(top: 10, bottom: 4),
-          child: Text(
-            section.toUpperCase(),
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  letterSpacing: 1.1,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w700,
-                ),
-          ),
-        ),
-      );
+      rows.add(_sectionHeader(section, items.length, first: rows.isEmpty));
       rows.addAll(items.map(_taskRow));
     }
     final remaining =
@@ -1212,22 +1200,33 @@ class _ItemEditorState extends State<_ItemEditor> {
     if (remaining.isNotEmpty) {
       if (sections.isNotEmpty) {
         rows.add(
-          const Padding(
-            padding: EdgeInsets.only(top: 10, bottom: 4),
-            child: Text(
-              'UNSECTIONED',
-              style: TextStyle(
-                fontSize: 11,
-                letterSpacing: 1.1,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
+          _sectionHeader('Unsectioned', remaining.length, first: rows.isEmpty),
         );
       }
       rows.addAll(remaining.map(_taskRow));
     }
     return rows;
+  }
+
+  Widget _sectionHeader(String name, int count, {required bool first}) {
+    final scheme = Theme.of(context).colorScheme;
+    final style = Theme.of(context).textTheme.labelSmall?.copyWith(
+          letterSpacing: 1.2,
+          color: scheme.onSurfaceVariant,
+          fontWeight: FontWeight.w700,
+        );
+    return Padding(
+      padding: EdgeInsets.fromLTRB(4, first ? 4 : 20, 4, 8),
+      child: Row(
+        children: [
+          Text(name.toUpperCase(), style: style),
+          const SizedBox(width: 6),
+          Text('$count', style: style?.copyWith(fontWeight: FontWeight.w500)),
+          const SizedBox(width: 10),
+          Expanded(child: Divider(height: 1, color: scheme.outlineVariant)),
+        ],
+      ),
+    );
   }
 
   Widget _taskRow(ChecklistItem item) => _ChecklistRow(
@@ -1611,17 +1610,21 @@ class _ChecklistRowState extends State<_ChecklistRow> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 6),
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: widget.item.isFocus
-              ? Theme.of(context).colorScheme.primaryContainer
+              ? scheme.primaryContainer
               : Colors.white.withValues(alpha: 0.72),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.5),
+          ),
         ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+          padding: const EdgeInsets.fromLTRB(6, 6, 4, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1644,7 +1647,15 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                       onSubmitted: (_) => widget.onEnter(),
                       onChanged: widget.onText,
                       decoration: const InputDecoration(
+                        filled: false,
+                        isDense: true,
                         border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 10,
+                        ),
                         hintText: 'Task',
                       ),
                       style: TextStyle(
@@ -1665,9 +1676,10 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                 ],
               ),
               Padding(
-                padding: const EdgeInsets.only(left: 38, right: 4, top: 2),
+                // Lines the buttons' text up with the task text above.
+                padding: const EdgeInsets.only(left: 34, right: 4),
                 child: Wrap(
-                  spacing: 8,
+                  spacing: 4,
                   runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
@@ -1689,7 +1701,11 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                             ),
                           ),
                         ],
-                        child: const _TaskMetaText('Section'),
+                        child: _TinyTaskAction(
+                          icon: Icons.segment,
+                          label: 'Section',
+                          selected: false,
+                        ),
                       ),
                     if (widget.planTitle != null)
                       _PlanTaskMeta(widget.planTitle!),
@@ -1766,16 +1782,35 @@ class _TinyTaskAction extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.selected,
-    required this.onPressed,
+    this.onPressed,
   });
 
   final IconData icon;
   final String label;
   final bool selected;
-  final VoidCallback onPressed;
+
+  /// Null inside a menu button, which handles the tap itself.
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
+    final color = selected
+        ? Theme.of(context).colorScheme.primary
+        : Theme.of(context).colorScheme.onSurfaceVariant;
+    if (onPressed == null) {
+      // Same look as the buttons, without a button of its own.
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 8),
+            Text(label, style: TextStyle(fontSize: 12, color: color)),
+          ],
+        ),
+      );
+    }
     return TextButton.icon(
       style: TextButton.styleFrom(
         visualDensity: VisualDensity.compact,
