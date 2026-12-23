@@ -71,6 +71,32 @@ class IoVaultFs implements VaultFs {
     ];
   }
 
+  /// Every Markdown file in the vault, skipping hidden folders such as
+  /// `.obsidian` and `.trash`, and very large files.
+  Future<List<String>> markdownFiles() async {
+    final out = <String>[];
+    Future<void> walk(Directory dir, String prefix) async {
+      try {
+        await for (final e in dir.list(followLinks: false)) {
+          final name = e.path.split(Platform.pathSeparator).last;
+          if (name.startsWith('.') || out.length >= 2000) continue;
+          if (e is Directory) {
+            await walk(e, '$prefix$name/');
+          } else if (e is File &&
+              name.endsWith('.md') &&
+              await e.length() < 300000) {
+            out.add('$prefix$name');
+          }
+        }
+      } on FileSystemException {
+        // A folder we can't open: skip it.
+      }
+    }
+
+    await walk(Directory(root), '');
+    return out;
+  }
+
   @override
   Future<void> delete(String path) async {
     final f = _file(path);

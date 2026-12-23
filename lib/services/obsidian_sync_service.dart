@@ -291,14 +291,25 @@ class ObsidianSyncService {
   /// Writes [markdown] to `<vault>/Weekly Summary/<isoWeek>.md`. Only the part
   /// between Noterr's markers is replaced, so anything the user adds to the
   /// page survives a rewrite.
-  Future<void> writeWeeklySummary(String isoWeek, String markdown) async {
+  Future<void> writeWeeklySummary(String isoWeek, String markdown) =>
+      _writeWeekly(isoWeek, markdown, _weeklyStart, _weeklyEnd);
+
+  /// The AI review goes on the same page, in its own block.
+  Future<void> writeWeeklyReview(String isoWeek, String text) => _writeWeekly(
+      isoWeek,
+      '## Review\n\n$text',
+      '<!-- noterr:review -->',
+      '<!-- /noterr:review -->');
+
+  Future<void> _writeWeekly(String isoWeek, String markdown, String startMark,
+      String endMark) async {
     if (!isConfigured) return;
     final path = '$weeklyFolder/$isoWeek.md';
-    final block = '$_weeklyStart\n$markdown\n$_weeklyEnd';
+    final block = '$startMark\n$markdown\n$endMark';
 
     final existing = await _vault.read(path) ?? '';
-    final start = existing.indexOf(_weeklyStart);
-    final end = start == -1 ? -1 : existing.indexOf(_weeklyEnd, start);
+    final start = existing.indexOf(startMark);
+    final end = start == -1 ? -1 : existing.indexOf(endMark, start);
     final String next;
     if (start == -1 || end == -1) {
       final trimmed = existing.trimRight();
@@ -306,10 +317,82 @@ class ObsidianSyncService {
     } else {
       next = existing.substring(0, start) +
           block +
-          existing.substring(end + _weeklyEnd.length);
+          existing.substring(end + endMark.length);
     }
     await _writeIfChanged(path, '${next.trimRight()}\n');
   }
+
+  // ── Reading notes for the assistant ───────────────────────────────────────
+
+  /// Text from the vault that may help answer [question]: what the user wrote
+  /// in the last week's daily notes (outside Noterr's own section) and the
+  /// notes that match the question best. Read-only and kept short. On Android
+  /// only the vault's top folder is searched, not every sub-folder.
+  Future<String> notesFor(String question, DateTime now) async {
+    if (!isConfigured) return '';
+    String clip(String text, int max) =>
+        text.length <= max ? text : '${text.substring(0, max)}…';
+    final vault = _vault;
+    final parts = <String>[];
+    final daily = <String>{};
+    for (var i = 0; i < 7; i++) {
+      final path = _dailyRel(DateTime(now.year, now.month, now.day - i));
+      daily.add(path);
+      final own = _extractOutsideSection(await vault.read(path) ?? '');
+      if (own.isNotEmpty) parts.add('[$path]\n${clip(own, 900)}');
+    }
+
+    final words = RegExp(r'[\p{L}\p{N}]{4,}', unicode: true)
+        .allMatches(question.toLowerCase())
+        .map((m) => m[0]!)
+        .where((w) => !_commonWords.contains(w))
+        .toSet();
+    if (words.isNotEmpty) {
+      final files = vault is IoVaultFs
+          ? await vault.markdownFiles()
+          : (await vault.list('')).where((f) => f.endsWith('.md')).toList();
+      final hits = <(int, String, String)>[];
+      for (final path in files.take(2000)) {
+        if (daily.contains(path) || path.startsWith('$weeklyFolder/')) continue;
+        String text;
+        try {
+          text = _extractOutsideSection(await vault.read(path) ?? '');
+        } catch (_) {
+          continue; // Not readable right now, or not text.
+        }
+        final name = path.toLowerCase();
+        final body = text.toLowerCase();
+        final score = words.fold(
+            0,
+            (sum, w) =>
+                sum + (name.contains(w) ? 3 : 0) + (body.contains(w) ? 1 : 0));
+        // Skip Noterr's own copies of its notes.
+        if (text.isEmpty || score == 0 || text.contains('\nnoterr_id: ')) {
+          continue;
+        }
+        final first = words
+            .map(body.indexOf)
+            .where((i) => i >= 0)
+            .fold<int?>(null, (a, b) => a == null || b < a ? b : a);
+        final from = ((first ?? 0) - 200).clamp(0, text.length);
+        hits.add((score, path, clip(text.substring(from), 900)));
+      }
+      hits.sort((a, b) => b.$1.compareTo(a.$1));
+      for (final (_, path, text) in hits.take(3)) {
+        parts.add('[$path]\n$text');
+      }
+    }
+    return clip(parts.join('\n\n'), 8000);
+  }
+
+  static const _commonWords = {
+    'about', 'after', 'around', 'before', 'block', 'break', 'calendar', //
+    'could', 'focus', 'from', 'have', 'help', 'into', 'just', 'make', 'more',
+    'most', 'move', 'need', 'next', 'open', 'plan', 'realistic', 'rest',
+    'should', 'some', 'task', 'tasks', 'that', 'them', 'then', 'this', 'time',
+    'timed', 'today', 'tomorrow', 'want', 'what', 'when', 'will', 'with',
+    'work', 'would', 'your', 'important', 'first', 'breaks', 'blocks', 'wait',
+  };
 
   // ── Pull: Obsidian → Noterr ───────────────────────────────────────────────
 

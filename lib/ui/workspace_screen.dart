@@ -11,6 +11,7 @@ import '../app/app_config.dart';
 import '../app/noterr_app.dart' show noterrNavigatorKey;
 import '../controllers/noterr_controller.dart';
 import '../models/note.dart';
+import '../models/plan.dart';
 import '../services/daily_quote.dart';
 import '../services/evening_reminder_service.dart';
 import '../services/obsidian_sync_service.dart';
@@ -21,7 +22,11 @@ import '../services/vault_fs.dart';
 import 'note_colors.dart';
 import 'plans_screen.dart';
 import 'assistant_screen.dart';
+import 'check_in_card.dart';
 import 'focus_session.dart';
+import 'progress_screen.dart';
+import '../services/day_coach.dart';
+import '../services/weekly_summary.dart';
 
 class WorkspaceScreen extends StatefulWidget {
   const WorkspaceScreen({
@@ -67,8 +72,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     });
     _reminderTimer = Timer.periodic(
       const Duration(minutes: 1),
-      (_) => _checkTaskReminders(),
+      (_) {
+        _checkTaskReminders();
+        unawaited(_coachTick());
+      },
     );
+    _assistantSession.focus.onWorked = widget.controller.logTime;
+    Future.delayed(const Duration(seconds: 5), _coachTick);
     // Check for updates in the background after a short delay.
     Future.delayed(const Duration(seconds: 8), _checkForUpdate);
     _updateTimer = Timer.periodic(
@@ -286,6 +296,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   Future<void> _exitApp() async {
     _allowClose = true;
+    try {
+      await _assistantSession.focus.flush();
+    } catch (_) {}
     try {
       await windowManager.setPreventClose(false);
       await trayManager.destroy();
@@ -688,6 +701,153 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   final _assistantSession = AssistantSession();
+  List<CheckIn> _checkIns = const [];
+  final Set<String> _notifiedCheckIns = {};
+  bool _coaching = false;
+
+  /// Once a minute: refresh the calendar, move missed blocks if the user wants
+  /// that, and work out what to ask about.
+  Future<void> _coachTick() async {
+    final controller = widget.controller;
+    if (_coaching || !mounted || !controller.isUnlocked) return;
+    _coaching = true;
+    try {
+      final memory = controller.assistantMemory;
+      final url = memory['calendarUrl'] as String? ?? '';
+      final calendar = _assistantSession.calendar;
+      try {
+        await calendar.load(url);
+      } catch (_) {
+        // Offline or a bad link: try again in a few minutes.
+      }
+      if (!mounted || !controller.isUnlocked) return;
+      final routine = controller.planById(routineId);
+      final now = DateTime.now();
+      // Never move on old information: the block may be ticked on the phone,
+      // or the calendar may be unknown.
+      if (routine != null &&
+          memory['autoMove'] != false &&
+          controller.isFresh &&
+          (url.isEmpty || calendar.isLoaded)) {
+        final tasks = missedBlocks(
+                routine, controller.todayTodoNote?.checklist ?? const [], now)
+            .where((task) =>
+                task.id != _assistantSession.focus.task?.id &&
+                canMoveByItself(routine, task, now))
+            .toList();
+        if (tasks.isNotEmpty) await _moveBlocks(tasks, now, quiet: true);
+        if (!mounted || !controller.isUnlocked) return;
+      }
+      _refreshCheckIns();
+      for (final checkIn in _checkIns) {
+        if (checkIn.kind == CheckInKind.missed &&
+            _notifiedCheckIns.add(checkIn.key)) {
+          _assistantSession.focus.notify('Noterr check-in', checkIn.title);
+          break;
+        }
+      }
+    } catch (error) {
+      debugPrint('[Coach] ${error.runtimeType}');
+    } finally {
+      _coaching = false;
+    }
+  }
+
+  void _refreshCheckIns() {
+    final controller = widget.controller;
+    if (!mounted || !controller.isUnlocked) return;
+    final now = DateTime.now();
+    final closed =
+        (controller.assistantMemory['closedCheckIns'] as List? ?? const [])
+            .toSet();
+    final focused = _assistantSession.focus.task?.id;
+    final isoWeek = WeeklySummary.compute(const [], reviewWeek(now)).isoWeek;
+    final next = checkIns(
+      now: now,
+      notes: controller.notes,
+      routine: controller.planById(routineId),
+      board: controller.todayTodoNote?.checklist ?? const [],
+      goals: controller.goals,
+      time: controller.timeEntries,
+      reviewWritten: controller.weeklyReview(isoWeek) != null,
+    )
+        .where((c) =>
+            !closed.contains(c.key) && (c.task == null || c.task!.id != focused))
+        .toList();
+    setState(() => _checkIns = next);
+  }
+
+  Future<void> _moveBlocks(List<ChecklistItem> tasks, DateTime now,
+      {bool quiet = false}) async {
+    final controller = widget.controller;
+    final routine = controller.planById(routineId);
+    if (routine == null) return;
+    final result = moveBlocks(routine, tasks, now,
+        events: _assistantSession.calendar.events);
+    if (result.moved.isNotEmpty) await controller.savePlan(result.plan);
+    if (!mounted) return;
+    final text = result.moved.isNotEmpty
+        ? 'Moved: ${result.moved.join(', ')}'
+        : 'No free time left today. The task carries over to tomorrow.';
+    if (quiet && result.moved.isEmpty) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    if (quiet) _assistantSession.focus.notify('Noterr moved your plan', text);
+  }
+
+  Future<void> _closeCheckIn(CheckIn checkIn) async {
+    setState(() => _checkIns = _checkIns.where((c) => c != checkIn).toList());
+    final closed = [
+      ...(widget.controller.assistantMemory['closedCheckIns'] as List? ??
+          const []),
+      checkIn.key,
+    ];
+    await widget.controller.rememberPlanning({
+      'closedCheckIns':
+          closed.sublist(closed.length > 60 ? closed.length - 60 : 0),
+    });
+  }
+
+  void _openProgress() {
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(
+            builder: (_) => ProgressScreen(controller: widget.controller)))
+        .then((_) => _refreshCheckIns());
+  }
+
+  Widget _checkInCard() {
+    final open = {for (final t in widget.controller.openTasksToday) t.id: t};
+    final checkIn = _checkIns
+        .where((c) => c.task == null || open[c.task!.id]?.text == c.task!.text)
+        .firstOrNull;
+    if (checkIn == null) return const SizedBox.shrink();
+    return CheckInCard(
+      checkIn: checkIn,
+      onDone: () async {
+        await widget.controller.toggleTodayTask(checkIn.task!);
+        _refreshCheckIns();
+      },
+      onMove: () async {
+        await _moveBlocks([checkIn.task!], DateTime.now());
+        _refreshCheckIns();
+      },
+      onAsk: () {
+        _assistantSession
+          ..checkIn = checkIn.prompt
+          ..sendNow = checkIn.kind == CheckInKind.planDay;
+        unawaited(_closeCheckIn(checkIn));
+        _openAssistant();
+      },
+      onReview: _openProgress,
+      onClose: () => unawaited(_closeCheckIn(checkIn)),
+    );
+  }
+
+  Future<void> _lock() async {
+    try {
+      await _assistantSession.focus.flush();
+    } catch (_) {}
+    await widget.controller.lock();
+  }
 
   void _openAssistant() {
     Navigator.push(
@@ -719,6 +879,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   void _openMore(String value) {
     switch (value) {
+      case 'progress':
+        _openProgress();
       case 'sections':
         unawaited(_editTaskSections());
       case 'save':
@@ -1043,6 +1205,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                             title: Text('Save and sync'))),
                   ],
                   const PopupMenuItem(
+                    value: 'progress',
+                    child: ListTile(
+                      leading: Icon(Icons.flag_outlined),
+                      title: Text('Goals and time'),
+                    ),
+                  ),
+                  const PopupMenuItem(
                     value: 'plans',
                     child: ListTile(
                       leading: Icon(Icons.event_note_outlined),
@@ -1096,7 +1265,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
               ),
               IconButton(
                 tooltip: 'Lock notes',
-                onPressed: widget.controller.lock,
+                onPressed: _lock,
                 icon: const Icon(Icons.lock_outline),
               ),
               if (_isDesktop && _normalBounds == null)
@@ -1119,6 +1288,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         _assistantSession.checkIn = prompt;
                         _openAssistant();
                       })),
+                ),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 880),
+                  child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: _checkInCard()),
                 ),
                 if (_updateInfo != null && !_updateDismissed)
                   _UpdateBanner(

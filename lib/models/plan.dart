@@ -64,6 +64,7 @@ class PlanItem {
     this.weekdays = const [],
     this.scheduledDate,
     this.dayOverrides = const {},
+    this.goalId,
   }) : id = id ?? _planUuid.v4();
 
   factory PlanItem.fromJson(Map<String, dynamic> json) => PlanItem(
@@ -80,6 +81,7 @@ class PlanItem {
           ..sort(),
         dayOverrides: Map<String, String>.from(json['dayOverrides'] ?? const {}),
         scheduledDate: _parsePlanDate(json['scheduledDate'] as String?),
+        goalId: json['goalId'] as String?,
       );
 
   final String id;
@@ -89,6 +91,9 @@ class PlanItem {
   final List<int> weekdays;
   final DateTime? scheduledDate;
   final Map<String, String> dayOverrides;
+
+  /// The goal this block works towards.
+  final String? goalId;
 
   String textOn(DateTime date) => dayOverrides[_formatPlanDate(date)] ?? text;
 
@@ -124,6 +129,7 @@ class PlanItem {
   }) {
     return PlanItem(
       id: id,
+      goalId: goalId,
       text: text ?? this.text,
       dayOverrides: dayOverrides ?? this.dayOverrides,
       kind: kind ?? this.kind,
@@ -141,6 +147,7 @@ class PlanItem {
         'cadence': cadence.name,
         'weekdays': weekdays,
         if (dayOverrides.isNotEmpty) 'dayOverrides': dayOverrides,
+        if (goalId != null) 'goalId': goalId,
         'scheduledDate': _formatPlanDate(scheduledDate),
       };
 }

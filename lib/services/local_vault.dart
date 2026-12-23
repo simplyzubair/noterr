@@ -140,20 +140,30 @@ class LocalVault {
     return LocalVaultSnapshot(notes: notes, lastPulledAt: lastPulledAt);
   }
 
+  Future<void> _lastSave = Future.value();
+
+  /// Saves run one after another, in the order they were asked for. Two
+  /// writing the file at once could mix their contents.
   Future<void> save(
     List<Note> notes,
     SecretKey key, {
     DateTime? lastPulledAt,
-  }) async {
+  }) {
+    // Taken now: the caller's list may change (or be emptied by a lock)
+    // before this save gets its turn.
+    final content = {
+      'notes': notes.map((note) => note.toJson()).toList(),
+      'lastPulledAt': lastPulledAt?.toIso8601String(),
+    };
+    return _lastSave =
+        _lastSave.catchError((Object _) {}).then((_) => _write(content, key));
+  }
+
+  Future<void> _write(Map<String, dynamic> content, SecretKey key) async {
     final file = await _vaultFile();
     await file.parent.create(recursive: true);
-    final payload = await VaultCrypto.encryptJson(
-      {
-        'notes': notes.map((note) => note.toJson()).toList(),
-        'lastPulledAt': lastPulledAt?.toIso8601String(),
-      },
-      key,
-    );
-    await file.writeAsString(jsonEncode({'payload': payload.toJson()}));
+    final payload = await VaultCrypto.encryptJson(content, key);
+    await file.writeAsString(jsonEncode({'payload': payload.toJson()}),
+        flush: true);
   }
 }

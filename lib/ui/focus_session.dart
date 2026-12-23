@@ -21,6 +21,27 @@ class FocusSession extends ChangeNotifier {
   int get minutes => rest ? (round % 4 == 0 ? 15 : 5) : work;
   Future<void> _pending = Future.value();
 
+  /// Saves a stretch of focused work. Breaks and pauses don't count.
+  Future<void> Function(ChecklistItem task, DateTime start, int seconds)?
+      onWorked;
+  DateTime? _workingSince;
+
+  @visibleForTesting
+  set workingSinceForTest(DateTime at) => _workingSince = at;
+
+  /// Saves the time worked since the timer last started. Called on every
+  /// pause and stop, so little is lost if the app closes.
+  Future<void> flush() async {
+    final since = _workingSince;
+    final item = task;
+    if (since == null || item == null) return;
+    final now = DateTime.now();
+    final end = deadline != null && deadline!.isBefore(now) ? deadline! : now;
+    _workingSince = timer?.isActive == true && end == now ? now : null;
+    final seconds = end.difference(since).inSeconds;
+    if (seconds >= 20) await onWorked?.call(item, since, seconds);
+  }
+
   Future<void> start(BuildContext context, ChecklistItem item) async {
     final length = await showDialog<int>(
         context: context,
@@ -46,6 +67,13 @@ class FocusSession extends ChangeNotifier {
                         onSelected: (_) => Navigator.pop(context, n))
                 ]));
     if (length == null || !context.mounted) return;
+    begin(item, length);
+  }
+
+  void begin(ChecklistItem item, int length) {
+    timer?.cancel();
+    timer = null;
+    unawaited(flush());
     task = item;
     work = length;
     rest = false;
@@ -67,12 +95,14 @@ class FocusSession extends ChangeNotifier {
   void resume() {
     timer?.cancel();
     deadline = DateTime.now().add(remaining);
+    _workingSince = rest ? null : DateTime.now();
     timer = Timer.periodic(const Duration(seconds: 1), (_) {
       remaining = deadline!.difference(DateTime.now());
       if (remaining <= Duration.zero) {
         remaining = Duration.zero;
         timer?.cancel();
         timer = null;
+        unawaited(flush());
         unawaited(SystemSound.play(SystemSoundType.alert));
       }
       notifyListeners();
@@ -84,16 +114,50 @@ class FocusSession extends ChangeNotifier {
   void pause() {
     timer?.cancel();
     timer = null;
+    unawaited(flush());
     _alert(null);
     notifyListeners();
   }
 
   void stop() {
-    task = null;
     pause();
+    task = null;
+    notifyListeners();
   }
 
   bool initialized = false;
+  Future<void> _ready() async {
+    if (initialized) return;
+    data.initializeTimeZones();
+    if (!Platform.isAndroid) {
+      await notifications.initialize(
+          settings: const InitializationSettings(
+              macOS: DarwinInitializationSettings(),
+              windows: WindowsInitializationSettings(
+                  appName: 'Noterr',
+                  appUserModelId: 'Noterr.Desktop',
+                  guid: 'cd89e98e-6897-45ed-a074-2776407cafc7')));
+    }
+    initialized = true;
+  }
+
+  static const _details = NotificationDetails(
+      macOS: DarwinNotificationDetails(presentAlert: true, presentSound: true),
+      windows: WindowsNotificationDetails(),
+      android: AndroidNotificationDetails('focus_timer', 'Focus timer',
+          importance: Importance.high, priority: Priority.high));
+
+  /// Shows a check-in now, even when the window is hidden.
+  void notify(String title, String body) {
+    _pending = _pending.then((_) async {
+      await _ready();
+      await notifications.show(
+          id: 6902, title: title, body: body, notificationDetails: _details);
+    }).catchError((Object error) {
+      debugPrint('Check-in notification unavailable: ${error.runtimeType}');
+    });
+  }
+
   void _alert(DateTime? at) {
     final title = rest ? 'Break complete' : 'Focus session complete';
     final body = rest
@@ -101,19 +165,7 @@ class FocusSession extends ChangeNotifier {
         : 'Take a short break or mark your task done.';
     _pending = _pending.then((_) async {
       if (!initialized && at == null) return;
-      if (!initialized) {
-        data.initializeTimeZones();
-        if (!Platform.isAndroid) {
-          await notifications.initialize(
-              settings: const InitializationSettings(
-                  macOS: DarwinInitializationSettings(),
-                  windows: WindowsInitializationSettings(
-                      appName: 'Noterr',
-                      appUserModelId: 'Noterr.Desktop',
-                      guid: 'cd89e98e-6897-45ed-a074-2776407cafc7')));
-        }
-        initialized = true;
-      }
+      await _ready();
       await notifications.cancel(id: 6901);
       if (at == null || !at.isAfter(DateTime.now())) return;
       await notifications.zonedSchedule(
@@ -122,12 +174,7 @@ class FocusSession extends ChangeNotifier {
           body: body,
           scheduledDate: tz.TZDateTime.from(at, tz.UTC),
           androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-          notificationDetails: const NotificationDetails(
-              macOS: DarwinNotificationDetails(
-                  presentAlert: true, presentSound: true),
-              windows: WindowsNotificationDetails(),
-              android: AndroidNotificationDetails('focus_timer', 'Focus timer',
-                  importance: Importance.high, priority: Priority.high)));
+          notificationDetails: _details);
     }).catchError((Object error) {
       debugPrint('Focus notification unavailable: ${error.runtimeType}');
     });

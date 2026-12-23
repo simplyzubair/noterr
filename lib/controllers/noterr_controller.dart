@@ -5,6 +5,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
+import '../models/coach.dart';
 import '../models/note.dart';
 import '../models/plan.dart';
 import '../services/local_vault.dart';
@@ -1051,12 +1052,186 @@ class NoterrController extends ChangeNotifier {
     );
   }
 
-  Note? get _assistantMemory => _notes
+  /// Hidden notes that hold the assistant's data. They sync encrypted like any
+  /// other note but are never copied to Obsidian.
+  static const _assistantTags = {
+    'assistant-memory',
+    'assistant-goals',
+    'time-log',
+  };
+
+  Iterable<Note> _assistantNotes(String tag) => _notes.where((note) =>
+      !note.isDeleted &&
+      note.boardName == _templateBoardName &&
+      note.tags.contains(tag));
+
+  Note _newAssistantNote(String tag, String title) =>
+      Note.blank(_deviceId, type: NoteType.note).copyWith(
+          boardName: _templateBoardName,
+          title: title,
+          tags: [tag],
+          isArchived: true,
+          isPinned: false,
+          popOnDesktop: false,
+          showOnMobileWidget: false);
+
+  static List<Map<String, dynamic>> _jsonList(Note note) {
+    try {
+      return [
+        for (final entry in jsonDecode(note.body) as List)
+          Map<String, dynamic>.from(entry as Map),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  // ── Goals ────────────────────────────────────────────────────────────────
+
+  List<Goal> get goals {
+    final note = _assistantNotes('assistant-goals').firstOrNull;
+    if (note == null) return const [];
+    return _jsonList(note).map(Goal.fromJson).toList();
+  }
+
+  Future<void> saveGoal(Goal goal) {
+    final list = goals.toList();
+    final index = list.indexWhere((g) => g.id == goal.id);
+    index == -1 ? list.add(goal) : list[index] = goal;
+    return _saveGoals(list);
+  }
+
+  Future<void> deleteGoal(Goal goal) =>
+      _saveGoals(goals.where((g) => g.id != goal.id).toList());
+
+  Future<void> _saveGoals(List<Goal> list) async {
+    if (!isUnlocked) return;
+    final note = _assistantNotes('assistant-goals').firstOrNull ??
+        _newAssistantNote('assistant-goals', 'Goals');
+    await updateNote(note.copyWith(
+        body: jsonEncode([for (final goal in list) goal.toJson()])));
+  }
+
+  // ── Time tracking ────────────────────────────────────────────────────────
+
+  List<TimeEntry> get timeEntries {
+    final entries = <TimeEntry>[];
+    for (final note in _assistantNotes('time-log')) {
+      for (final json in _jsonList(note)) {
+        try {
+          entries.add(TimeEntry.fromJson(json));
+        } catch (_) {
+          // Skip a damaged entry, keep the rest.
+        }
+      }
+    }
+    return entries;
+  }
+
+  /// Each device writes its own note per month, so two devices tracking time
+  /// can never overwrite each other.
+  Future<void> logTime(ChecklistItem task, DateTime start, int seconds) async {
+    if (!isUnlocked || seconds <= 0) return;
+    final month = start.toUtc().toIso8601String().substring(0, 7);
+    final title = 'Time $month $_deviceId';
+    final note = _assistantNotes('time-log')
+            .where((note) => note.title == title)
+            .firstOrNull ??
+        _newAssistantNote('time-log', title);
+    final entry = TimeEntry(
+      taskId: task.id,
+      task: taskTitle(task.text),
+      start: start,
+      seconds: seconds,
+      goalId: planById(task.planId)
+          ?.items
+          .where((item) => item.id == task.planItemId)
+          .firstOrNull
+          ?.goalId,
+    );
+    await updateNote(
+        note.copyWith(body: jsonEncode([..._jsonList(note), entry.toJson()])));
+  }
+
+  // ── Weekly review ────────────────────────────────────────────────────────
+
+  Note? weeklyReview(String isoWeek) => _notes
       .where((note) =>
           !note.isDeleted &&
-          note.boardName == 'System' &&
-          note.tags.contains('assistant-memory'))
+          note.boardName == weeklySummaryBoard &&
+          note.title == 'Review $isoWeek')
       .firstOrNull;
+
+  Future<void> saveWeeklyReview(String isoWeek, String text) async {
+    if (!isUnlocked) return;
+    final note = weeklyReview(isoWeek) ??
+        Note.blank(_deviceId, type: NoteType.note).copyWith(
+          title: 'Review $isoWeek',
+          boardName: weeklySummaryBoard,
+          tags: ['weekly-review'],
+          colorHex: 'E3F2FD',
+          popOnDesktop: false,
+          showOnMobileWidget: false,
+        );
+    await updateNote(note.copyWith(body: text));
+    if (!_obsidian.isConfigured) return;
+    try {
+      await _obsidian.writeWeeklyReview(isoWeek, text);
+    } catch (e) {
+      debugPrint('[WeeklyReview] Obsidian write failed: $e');
+    }
+  }
+
+  /// Whether [item] is one of [day]'s own routine blocks. A block carried over
+  /// from an earlier day needs a new time like any other task.
+  static bool hasTimeOn(ChecklistItem item, DateTime day) =>
+      item.planId == routineId &&
+      item.scheduledFor != null &&
+      isSamePlanDate(item.scheduledFor!, day);
+
+  /// Whether the notes here are up to date enough to change on their own.
+  bool get isFresh {
+    if (!hasCloud) return true;
+    final at = _lastSyncAt;
+    return at != null &&
+        DateTime.now().toUtc().difference(at.toUtc()) <
+            const Duration(minutes: 2);
+  }
+
+  /// Turns open tasks into the timed blocks made for them, so a planned task
+  /// isn't listed twice. [taskByBlock] maps plan item ids to task ids.
+  Future<void> linkBlocks(Map<String, String> taskByBlock) async {
+    final board = todayTodoNote;
+    if (board == null || taskByBlock.isEmpty) return;
+    final items = [...board.checklist];
+    final replaced = <ChecklistItem>[];
+    final now = DateTime.now();
+    taskByBlock.forEach((blockId, taskId) {
+      final task = items
+          .where((i) => i.id == taskId && !i.done && !hasTimeOn(i, now))
+          .firstOrNull;
+      final block = items
+          .where((i) => i.planId == routineId && i.planItemId == blockId)
+          .firstOrNull;
+      if (task == null || block == null) return;
+      items.remove(block);
+      items[items.indexOf(task)] = block.copyWith(
+        sectionId: task.sectionId,
+        isFocus: task.isFocus,
+        carriedFrom: task.carriedFrom,
+      );
+      replaced.add(task);
+    });
+    if (replaced.isEmpty) return;
+    final keys = _deletedChecklistKeys(board, replaced).toSet();
+    for (final item in items) {
+      keys.removeAll(_checklistItemKeys(item));
+    }
+    await updateNote(board.copyWith(
+        checklist: items, deletedChecklistItemKeys: keys.toList()));
+  }
+
+  Note? get _assistantMemory => _assistantNotes('assistant-memory').firstOrNull;
 
   Map<String, dynamic> get assistantMemory {
     final note = _assistantMemory;
@@ -1067,14 +1242,7 @@ class NoterrController extends ChangeNotifier {
   Future<void> rememberPlanning(Map<String, dynamic> changes) async {
     if (!isUnlocked) return;
     final note = _assistantMemory ??
-        Note.blank(_deviceId, type: NoteType.note).copyWith(
-            boardName: 'System',
-            title: 'Planning memory',
-            tags: ['assistant-memory'],
-            isArchived: true,
-            isPinned: false,
-            popOnDesktop: false,
-            showOnMobileWidget: false);
+        _newAssistantNote('assistant-memory', 'Planning memory');
     await updateNote(
         note.copyWith(body: jsonEncode({...assistantMemory, ...changes})));
   }
@@ -1502,7 +1670,7 @@ class NoterrController extends ChangeNotifier {
 
   bool _isObsidianExportable(Note note) =>
       !_isDailyBoard(note) &&
-      !note.tags.contains('assistant-memory') &&
+      !note.tags.any(_assistantTags.contains) &&
       note.title != _taskSectionsNoteTitle &&
       note.boardName != 'History' &&
       note.boardName != weeklySummaryBoard;

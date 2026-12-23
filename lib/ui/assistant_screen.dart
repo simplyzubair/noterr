@@ -1,16 +1,24 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_to_text.dart';
 import '../controllers/noterr_controller.dart';
+import '../models/coach.dart';
+import '../models/note.dart';
 import '../models/plan.dart';
 import 'focus_session.dart';
 import 'ai_connection_dialog.dart';
+import '../services/calendar_service.dart';
+import '../services/day_coach.dart';
 import '../services/routine_assistant.dart';
+import 'progress_screen.dart';
 
 // Owned by the unlocked workspace and released when the user locks Noterr.
 class AssistantSession {
   final focus = FocusSession();
+  final calendar = CalendarService();
   final messages = <Map<String, String>>[];
   AiConnection? connection;
   RoutineDraft? draft;
@@ -21,6 +29,9 @@ class AssistantSession {
   String goals = '';
   String? recommendedId;
   String? checkIn;
+
+  /// Send [checkIn] straight away: the user tapped a button that says so.
+  bool sendNow = false;
 }
 
 class AssistantScreen extends StatefulWidget {
@@ -50,6 +61,12 @@ class _AssistantScreenState extends State<AssistantScreen> {
     if (session.checkIn != null) {
       input.text = session.checkIn!;
       session.checkIn = null;
+      if (session.sendNow) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(send());
+        });
+      }
+      session.sendNow = false;
     }
     if (!session.loaded) {
       final memory = widget.controller.assistantMemory;
@@ -66,6 +83,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
   Future<void> preferences() async {
     var goals = session.goals;
     var save = session.autoSave;
+    final memory = widget.controller.assistantMemory;
+    final oldUrl = memory['calendarUrl'] as String? ?? '';
+    var url = oldUrl;
+    var calendarAi = memory['calendarAi'] == true;
+    var obsidianAi = memory['obsidianAi'] == true;
+    var autoMove = memory['autoMove'] != false;
+    final facts = _facts.toList();
     final accepted = await showDialog<bool>(
         context: context,
         builder: (context) => StatefulBuilder(
@@ -92,9 +116,65 @@ class _AssistantScreenState extends State<AssistantScreen> {
                           title: const Text('Save plans automatically'),
                           value: save,
                           onChanged: (value) => refresh(() => save = value)),
+                      SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Move missed blocks'),
+                          subtitle: const Text(
+                              'Puts a missed one-time block into the next free time today, once.'),
+                          value: autoMove,
+                          onChanged: (value) =>
+                              refresh(() => autoMove = value)),
+                      const SizedBox(height: 14),
+                      TextFormField(
+                          initialValue: url,
+                          autocorrect: false,
+                          keyboardType: TextInputType.url,
+                          decoration: const InputDecoration(
+                              labelText: 'Private calendar link (read-only)',
+                              helperMaxLines: 3,
+                              helperText:
+                                  'Google Calendar on the web: Settings, your calendar, “Secret address in iCal format”.'),
+                          onChanged: (value) =>
+                              refresh(() => url = value.trim())),
+                      SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('AI can see my calendar'),
+                          subtitle: const Text(
+                              'Sends event names and times for the next two weeks to your provider.'),
+                          value: calendarAi && url.isNotEmpty,
+                          onChanged: url.isEmpty
+                              ? null
+                              : (value) => refresh(() => calendarAi = value)),
+                      SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('AI can use my Obsidian notes'),
+                          subtitle: Text(widget.controller.hasObsidianSync
+                              ? 'Sends short parts of matching notes and this week’s daily notes to your provider.'
+                              : 'Set your Obsidian folder first.'),
+                          value: obsidianAi &&
+                              widget.controller.hasObsidianSync,
+                          onChanged: widget.controller.hasObsidianSync
+                              ? (value) => refresh(() => obsidianAi = value)
+                              : null),
+                      if (facts.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        const Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text('Remembered about you')),
+                        for (final fact in facts.toList())
+                          ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              title: Text(fact),
+                              trailing: IconButton(
+                                  tooltip: 'Forget',
+                                  icon: const Icon(Icons.close, size: 18),
+                                  onPressed: () =>
+                                      refresh(() => facts.remove(fact)))),
+                      ],
                       const SizedBox(height: 12),
                       const Text(
-                          'Noterr syncs goals and up to 200 recent messages in your encrypted vault. Your provider sees goals, recent context, today’s and tomorrow’s tasks and your routine.'),
+                          'Noterr syncs goals and up to 200 recent messages in your encrypted vault. Your provider sees goals, remembered facts, recent context, today’s and tomorrow’s tasks and your routine.'),
                     ])),
                     actions: [
                       TextButton(
@@ -105,12 +185,99 @@ class _AssistantScreenState extends State<AssistantScreen> {
                           child: const Text('Save')),
                     ])));
     if (!mounted || accepted != true) return;
+    if (url.isNotEmpty && CalendarService.parseUrl(url) == null) {
+      notice('That calendar link doesn’t look right. It should start with https.');
+      url = oldUrl;
+    }
     setState(() {
       session.goals = goals;
       session.autoSave = save;
     });
-    await widget.controller
-        .rememberPlanning({'goals': goals, 'autoSave': save});
+    await widget.controller.rememberPlanning({
+      'goals': goals,
+      'autoSave': save,
+      'autoMove': autoMove,
+      'calendarUrl': url,
+      'calendarAi': calendarAi && url.isNotEmpty,
+      'obsidianAi': obsidianAi,
+      'facts': facts,
+    });
+    if (url == oldUrl) return;
+    if (url.isEmpty) {
+      session.calendar.clear();
+      return;
+    }
+    try {
+      await session.calendar.load(url, force: true);
+      notice('Calendar connected.');
+    } catch (_) {
+      notice('Couldn’t read that calendar. Check the link.');
+    }
+  }
+
+  List<String> get _facts =>
+      (widget.controller.assistantMemory['facts'] as List? ?? const [])
+          .whereType<String>()
+          .toList();
+
+  Future<void> _remember(List<String> added) {
+    final facts = _facts;
+    final known = facts.map((fact) => fact.toLowerCase()).toSet();
+    for (final fact in added) {
+      if (known.add(fact.toLowerCase())) facts.add(fact);
+    }
+    final from = facts.length > 60 ? facts.length - 60 : 0;
+    return widget.controller.rememberPlanning({'facts': facts.sublist(from)});
+  }
+
+  /// Everything the assistant may use for [question]. The calendar and
+  /// Obsidian are read only when the user switched them on.
+  Future<PlanningContext> _planningContext(
+      String question, List<ChecklistItem> tasks) async {
+    final now = DateTime.now();
+    final memory = widget.controller.assistantMemory;
+    final url = memory['calendarUrl'] as String? ?? '';
+    var events = const <CalendarEvent>[];
+    if (memory['calendarAi'] == true && url.isNotEmpty) {
+      try {
+        events = await session.calendar.load(url);
+      } catch (_) {
+        events = session.calendar.events;
+        notice(events.isEmpty
+            ? 'Couldn’t read your calendar. Planning without it.'
+            : 'Couldn’t refresh your calendar. Using the last copy.');
+      }
+    }
+    var notes = '';
+    if (memory['obsidianAi'] == true && widget.controller.hasObsidianSync) {
+      try {
+        notes = await widget.controller.obsidian
+            .notesFor(question, now)
+            .timeout(const Duration(seconds: 10));
+      } catch (_) {
+        notice('Couldn’t read your Obsidian notes this time.');
+      }
+    }
+    final today = dateOnly(now);
+    return PlanningContext(
+      facts: _facts,
+      goals: widget.controller.goals,
+      events: [
+        for (final event in events)
+          if (event.end.isAfter(today)) event,
+      ],
+      notes: notes,
+      taskIds: {
+        for (final (i, task) in tasks.indexed)
+          if (!task.done && !NoterrController.hasTimeOn(task, now)) i: task.id,
+      },
+    );
+  }
+
+  Future<void> ask(String text) async {
+    if (busy || listening) return;
+    input.text = text;
+    await send();
   }
 
   @override
@@ -196,6 +363,12 @@ class _AssistantScreenState extends State<AssistantScreen> {
             .where((item) => item.text.trim().isNotEmpty)
             .toList() ??
         [];
+    final spent = {
+      for (final entry in timeByTask(widget.controller.timeEntries,
+          DateTime(2000), DateTime.now().add(const Duration(days: 1))))
+        entry.key.toLowerCase(): entry.value ~/ 60,
+    };
+    final remembered = <String>[];
     String? recommendation;
     final user = {'role': 'user', 'content': text};
     setState(() {
@@ -204,11 +377,15 @@ class _AssistantScreenState extends State<AssistantScreen> {
       input.clear();
     });
     try {
+      final extras = await _planningContext(text, todayTasks);
+      if (!mounted) return;
       final (answer, proposal) = await RoutineAssistant(client).reply(
           session.connection!,
           current,
           messages.reversed.take(31).toList().reversed.toList(),
           goals: session.goals,
+          extras: extras,
+          onRemember: remembered.addAll,
           onSuggestion: (index) => recommendation = todayTasks[index].id,
           tasks: [
             for (final task in todayTasks)
@@ -216,7 +393,9 @@ class _AssistantScreenState extends State<AssistantScreen> {
                 'day': 'today',
                 'task': task.text,
                 'done': task.done,
-                'priority': task.isFocus
+                'priority': task.isFocus,
+                if ((spent[taskKey(task.text)] ?? 0) > 0)
+                  'minutesSpent': spent[taskKey(task.text)],
               },
             for (final task in widget.controller.plannedOwnTasks)
               {
@@ -229,9 +408,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
       session.recommendedId = recommendation;
       session.revision = current?.updatedAt;
       session.draft = proposal;
-      final summary =
-          [answer, if (proposal != null) ...proposal.changes].join('\n\n');
+      final summary = [
+        answer,
+        if (proposal != null) ...proposal.changes,
+        if (remembered.isNotEmpty) 'Remembered: ${remembered.join('; ')}',
+      ].join('\n\n');
       messages.add({'role': 'assistant', 'content': summary});
+      if (remembered.isNotEmpty) await _remember(remembered);
       if (session.autoSave && proposal != null) {
         await _saveDraft();
       }
@@ -294,6 +477,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
       }).toList()
         ..sort((a, b) => a.textOn(now).compareTo(b.textOn(now)));
       await widget.controller.savePlan(plan);
+      await widget.controller.linkBlocks(session.draft!.links);
       if (session.recommendedId == null) {
         for (final item in changed) {
           final task = widget.controller.openTasksToday
@@ -567,6 +751,11 @@ class _AssistantScreenState extends State<AssistantScreen> {
       runSpacing: 8,
       children: [
         TextButton.icon(
+          onPressed: () => ask(planDayPrompt),
+          icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+          label: const Text('Plan my day'),
+        ),
+        TextButton.icon(
           onPressed: () => input.text =
               'Help me finish today. Pick one open task and give me a concrete first step for my next focus session.',
           icon: const Icon(Icons.bolt_rounded, size: 16),
@@ -589,6 +778,14 @@ class _AssistantScreenState extends State<AssistantScreen> {
         appBar: AppBar(
             title: const Text('Plan my day', overflow: TextOverflow.ellipsis),
             actions: [
+              IconButton(
+                  tooltip: 'Goals and time',
+                  onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                          builder: (_) =>
+                              ProgressScreen(controller: widget.controller))),
+                  icon: const Icon(Icons.flag_outlined)),
               IconButton(
                   tooltip: 'Planning memory',
                   onPressed: busy ? null : preferences,
