@@ -442,5 +442,89 @@ void main() {
       session.focus.dispose();
       await tester.runAsync(close);
     });
+
+    testWidgets('Enter sends, Shift+Enter adds a line, and rules are learned',
+        (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('flutter_tts'), (_) async => 1);
+      await tester.runAsync(open);
+      await tester.runAsync(() => controller.rememberPlanning({
+            'facts': ['Works on Fridays', 'Has a dog'],
+            'rules': ['Use long answers'],
+          }));
+      final bodies = <Map>[];
+      final client = MockClient((request) async {
+        bodies.add(jsonDecode(request.body) as Map);
+        return _calls([
+          (
+            'remember',
+            {
+              'advice': 'Okay.',
+              'facts': ['No work on Fridays'],
+              'rules': ['Keep answers short', 'keep answers SHORT'],
+              'forget': ['M1', 'R1', 'R9'],
+            }
+          )
+        ]);
+      });
+      final session = AssistantSession()..connection = _connection;
+      await tester.pumpWidget(MaterialApp(
+          home: AssistantScreen(
+              controller: controller, session: session, client: client)));
+      await tester.enterText(find.byType(TextField), 'one');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, 'one\n');
+      expect(bodies, isEmpty);
+
+      // A half-composed word is confirmed by Enter, not sent.
+      field.controller!.value = const TextEditingValue(
+          text: 'ni',
+          selection: TextSelection.collapsed(offset: 2),
+          composing: TextRange(start: 0, end: 2));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(session.messages, isEmpty);
+
+      field.controller!.value = const TextEditingValue(
+          text: 'one\ntwo', selection: TextSelection.collapsed(offset: 7));
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      for (var i = 0; i < 60; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 60)));
+        await tester.pump(const Duration(milliseconds: 300));
+        if (i > 3 && find.byType(LinearProgressIndicator).evaluate().isEmpty) {
+          break;
+        }
+      }
+      expect(bodies.single['messages'].last['content'], 'one\ntwo');
+      expect(bodies.single['messages'].first['content'],
+          contains('"R1":"Use long answers"'));
+      expect(controller.assistantMemory['facts'],
+          ['Has a dog', 'No work on Fridays']);
+      expect(controller.assistantMemory['rules'], ['Keep answers short']);
+      expect(find.textContaining('Learned: Keep answers short'), findsOneWidget);
+      expect(field.focusNode!.hasFocus, isTrue);
+
+      await tester.pumpWidget(const SizedBox());
+      session.focus.dispose();
+      await tester.runAsync(close);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+    testWidgets('on a phone Enter does not send', (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('flutter_tts'), (_) async => 1);
+      await tester.runAsync(open);
+      final session = AssistantSession()..connection = _connection;
+      await tester.pumpWidget(MaterialApp(
+          home: AssistantScreen(controller: controller, session: session)));
+      await tester.enterText(find.byType(TextField), 'one');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(session.messages, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      session.focus.dispose();
+      await tester.runAsync(close);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   });
 }

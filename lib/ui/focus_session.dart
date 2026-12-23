@@ -52,19 +52,31 @@ class FocusSession extends ChangeNotifier {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(item.text,
-                          maxLines: 2, overflow: TextOverflow.ellipsis),
-                      const SizedBox(height: 12),
-                      const Text(
-                          'Focus, then take a 5-minute break. Every fourth break lasts 15 minutes.'),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium),
+                      const SizedBox(height: 16),
+                      Row(children: [
+                        for (final (n, name) in const [
+                          (15, 'Short'),
+                          (25, 'Normal'),
+                          (45, 'Long')
+                        ]) ...[
+                          if (n != 15) const SizedBox(width: 10),
+                          Expanded(child: _LengthCard(n, name)),
+                        ],
+                      ]),
+                      const SizedBox(height: 16),
+                      Text('Focus, then rest 5 minutes. Every 4th rest is 15.',
+                          style: Theme.of(context).textTheme.bodySmall),
                       if (task != null)
-                        const Text('Starting again ends your current session.'),
+                        Text('This ends your current timer.',
+                            style: Theme.of(context).textTheme.bodySmall),
                     ]),
                 actions: [
-                  for (final n in [15, 25, 45])
-                    ChoiceChip(
-                        label: Text('$n min'),
-                        selected: n == 25,
-                        onSelected: (_) => Navigator.pop(context, n))
+                  TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancel')),
                 ]));
     if (length == null || !context.mounted) return;
     begin(item, length);
@@ -188,6 +200,45 @@ class FocusSession extends ChangeNotifier {
   }
 }
 
+/// One session length to pick in the start dialog.
+class _LengthCard extends StatelessWidget {
+  const _LengthCard(this.minutes, this.name);
+  final int minutes;
+  final String name;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final usual = minutes == 25;
+    return Material(
+      color: usual ? colors.primaryContainer : colors.surfaceContainerLowest,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+              color: usual ? colors.primary : colors.outlineVariant,
+              width: usual ? 1.5 : 1)),
+      child: InkWell(
+        onTap: () => Navigator.pop(context, minutes),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 4),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(children: [
+              Text('$minutes min',
+                  style: theme.textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 2),
+              Text(name, style: theme.textTheme.bodySmall),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class FocusBar extends StatelessWidget {
   const FocusBar(this.session,
       {super.key, required this.controller, required this.onBlocked});
@@ -204,68 +255,158 @@ class FocusBar extends StatelessWidget {
         final finished = seconds == 0;
         final time =
             '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+        final theme = Theme.of(context);
+        final colors = theme.colorScheme;
+        final accent = session.rest
+            ? (theme.brightness == Brightness.dark
+                ? const Color(0xFF5BD6A2)
+                : const Color(0xFF14805A))
+            : colors.primary;
+        // Rounds come in sets of four, then a long break.
+        final position = (session.round - 1) % 4;
+        final filled = position + (session.rest || finished ? 1 : 0);
+        final label = finished
+            ? (session.rest ? 'Rest is over' : 'Well done')
+            : !session.running
+                ? 'Paused'
+                : session.rest
+                    ? 'Rest'
+                    : 'Focus';
         return Padding(
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: Material(
-                borderRadius: BorderRadius.circular(14),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    side: BorderSide(color: accent.withValues(alpha: .28))),
                 clipBehavior: Clip.antiAlias,
-                color: Theme.of(context).colorScheme.primaryContainer,
+                color: Color.alphaBlend(accent.withValues(alpha: .08),
+                    colors.surfaceContainerLowest),
                 child: Column(children: [
                   Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
+                      padding: const EdgeInsets.fromLTRB(14, 14, 10, 14),
                       child: Row(children: [
+                        SizedBox.square(
+                            dimension: 72,
+                            child: Stack(fit: StackFit.expand, children: [
+                              CircularProgressIndicator(
+                                  value: (1 - seconds / (session.minutes * 60))
+                                      .clamp(0.0, 1.0),
+                                  strokeWidth: 6,
+                                  strokeCap: StrokeCap.round,
+                                  color: accent,
+                                  backgroundColor:
+                                      accent.withValues(alpha: .16)),
+                              Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: finished
+                                          ? Icon(Icons.check_rounded,
+                                              size: 32, color: accent)
+                                          : Text(time,
+                                              style: theme.textTheme.titleMedium
+                                                  ?.copyWith(
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      fontFeatures: const [
+                                                    FontFeature.tabularFigures()
+                                                  ])))),
+                            ])),
+                        const SizedBox(width: 14),
                         Expanded(
                             child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                              Text(
-                                  '${session.rest ? "Break" : "Focus"} · ${session.round}   $time',
-                                  style:
-                                      Theme.of(context).textTheme.titleMedium),
-                              const SizedBox(height: 4),
+                              Text(label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelLarge?.copyWith(
+                                      color: accent,
+                                      fontWeight: FontWeight.w700)),
+                              const SizedBox(height: 3),
                               Text(task.text,
-                                  maxLines: 1, overflow: TextOverflow.ellipsis)
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleSmall),
+                              const SizedBox(height: 8),
+                              Semantics(
+                                  label: 'Round ${session.round}',
+                                  child: Row(children: [
+                                    for (var i = 0; i < 4; i++)
+                                      Container(
+                                          width: i == position ? 18 : 8,
+                                          height: 8,
+                                          margin:
+                                              const EdgeInsets.only(right: 5),
+                                          decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(4),
+                                              color: i < filled
+                                                  ? accent
+                                                  : accent.withValues(
+                                                      alpha: i == position
+                                                          ? .45
+                                                          : .18))),
+                                  ])),
                             ])),
-                        if (finished)
-                          TextButton(
-                              onPressed: session.next,
-                              child: Text(
-                                  session.rest ? 'Start focus' : 'Start break'))
-                        else
-                          IconButton(
+                        const SizedBox(width: 8),
+                        if (!finished)
+                          IconButton.filled(
+                              style: IconButton.styleFrom(
+                                  backgroundColor: accent,
+                                  foregroundColor: session.rest
+                                      ? colors.surface
+                                      : colors.onPrimary),
                               tooltip: session.running ? 'Pause' : 'Resume',
                               onPressed: session.running
                                   ? session.pause
                                   : session.resume,
                               icon: Icon(session.running
-                                  ? Icons.pause
-                                  : Icons.play_arrow)),
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded)),
                         IconButton(
                             tooltip: 'End session',
                             onPressed: session.stop,
-                            icon: const Icon(Icons.stop_outlined)),
+                            icon: const Icon(Icons.close_rounded)),
                       ])),
-                  if (finished && !session.rest)
-                    Wrap(spacing: 12, children: [
-                      TextButton.icon(
-                          icon: const Icon(Icons.check),
-                          label: const Text('Mark done'),
-                          onPressed: () async {
-                            final open = controller.openTasksToday
-                                .where((i) => i.id == task.id)
-                                .firstOrNull;
-                            session.stop();
-                            if (open != null)
-                              await controller.toggleTodayTask(open);
-                          }),
-                      TextButton.icon(
-                          icon: const Icon(Icons.auto_awesome_outlined),
-                          label: const Text('I’m stuck'),
-                          onPressed: () => onBlocked(
-                              'I spent ${session.work} minutes on “${task.text}”. Help me get unstuck and adjust the rest of today. My blocker is ')),
-                    ]),
-                  LinearProgressIndicator(
-                      value: 1 - seconds / (session.minutes * 60)),
+                  if (finished)
+                    Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                        child: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              FilledButton(
+                                  style: FilledButton.styleFrom(
+                                      backgroundColor: accent,
+                                      foregroundColor: session.rest
+                                          ? colors.surface
+                                          : colors.onPrimary),
+                                  onPressed: session.next,
+                                  child: Text(session.rest
+                                      ? 'Start focus'
+                                      : 'Take a break')),
+                              if (!session.rest) ...[
+                                TextButton.icon(
+                                    icon: const Icon(Icons.check),
+                                    label: const Text('Mark done'),
+                                    onPressed: () async {
+                                      final open = controller.openTasksToday
+                                          .where((i) => i.id == task.id)
+                                          .firstOrNull;
+                                      session.stop();
+                                      if (open != null)
+                                        await controller.toggleTodayTask(open);
+                                    }),
+                                TextButton.icon(
+                                    icon:
+                                        const Icon(Icons.auto_awesome_outlined),
+                                    label: const Text('I’m stuck'),
+                                    onPressed: () => onBlocked(
+                                        'I spent ${session.work} minutes on “${task.text}”. Help me get unstuck and adjust the rest of today. My blocker is ')),
+                              ],
+                            ])),
                 ])));
       });
 }

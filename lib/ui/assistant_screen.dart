@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_to_text.dart';
@@ -57,6 +58,7 @@ class AssistantScreen extends StatefulWidget {
 
 class _AssistantScreenState extends State<AssistantScreen> {
   final input = TextEditingController();
+  late final inputFocus = FocusNode(onKeyEvent: _onKey);
   final speech = SpeechToText();
   final voice = FlutterTts();
   late final client = widget.client ?? http.Client();
@@ -102,6 +104,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
     var obsidianAi = memory['obsidianAi'] == true;
     var autoMove = memory['autoMove'] != false;
     final facts = _facts.toList();
+    final oldRules = _rules.join('\n');
+    var rules = oldRules;
     final accepted = await showDialog<bool>(
         context: context,
         builder: (context) => StatefulBuilder(
@@ -122,6 +126,18 @@ class _AssistantScreenState extends State<AssistantScreen> {
                               labelText: 'Goals, habits and limits',
                               hintText: 'Keep evenings free for family'),
                           onChanged: (value) => goals = value),
+                      const SizedBox(height: 6),
+                      TextFormField(
+                          initialValue: rules,
+                          minLines: 2,
+                          maxLines: 8,
+                          decoration: const InputDecoration(
+                              labelText: 'How the AI should work',
+                              helperText:
+                                  'One rule per line. The AI adds rules as it learns.',
+                              helperMaxLines: 2,
+                              hintText: 'Keep answers short'),
+                          onChanged: (value) => rules = value),
                       const SizedBox(height: 14),
                       SwitchListTile.adaptive(
                           contentPadding: EdgeInsets.zero,
@@ -186,7 +202,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
                       ],
                       const SizedBox(height: 12),
                       const Text(
-                          'Noterr syncs goals and up to 200 recent messages in your encrypted vault. Your provider sees goals, remembered facts, recent context, today’s and tomorrow’s tasks and your routine.'),
+                          'Your notes stay encrypted. Your AI provider sees your goals, rules, saved facts, recent chat, routine, and to-dos for today and tomorrow.'),
                     ])),
                     actions: [
                       TextButton(
@@ -213,6 +229,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
       'calendarAi': calendarAi && url.isNotEmpty,
       'obsidianAi': obsidianAi,
       'facts': facts,
+      if (rules != oldRules) 'rules': _cleanRules(rules.split('\n')),
     });
     if (url == oldUrl) return;
     if (url.isEmpty) {
@@ -232,14 +249,35 @@ class _AssistantScreenState extends State<AssistantScreen> {
           .whereType<String>()
           .toList();
 
-  Future<void> _remember(List<String> added) {
-    final facts = _facts;
-    final known = facts.map((fact) => fact.toLowerCase()).toSet();
-    for (final fact in added) {
-      if (known.add(fact.toLowerCase())) facts.add(fact);
+  List<String> get _rules =>
+      (widget.controller.assistantMemory['rules'] as List? ?? const [])
+          .whereType<String>()
+          .toList();
+
+  static List<String> _cleanRules(List<String> lines) => _merge(const [], [
+        for (final line in lines)
+          if (line.trim() case final text when text.isNotEmpty)
+            text.length > 200 ? text.substring(0, 200) : text,
+      ], 30);
+
+  /// [saved] plus [added] without doubles; the oldest go when it gets full.
+  static List<String> _merge(List<String> saved, List<String> added, int max) {
+    final all = [...saved];
+    final known = saved.map((line) => line.toLowerCase()).toSet();
+    for (final line in added) {
+      if (known.add(line.toLowerCase())) all.add(line);
     }
-    final from = facts.length > 60 ? facts.length - 60 : 0;
-    return widget.controller.rememberPlanning({'facts': facts.sublist(from)});
+    return all.sublist(all.length > max ? all.length - max : 0);
+  }
+
+  Future<void> _learn(
+      List<String> facts, List<String> rules, List<String> forget) {
+    List<String> keep(List<String> saved) =>
+        saved.where((line) => !forget.contains(line)).toList();
+    return widget.controller.rememberPlanning({
+      'facts': _merge(keep(_facts), facts, 60),
+      'rules': _merge(keep(_rules), rules, 30),
+    });
   }
 
   /// Everything the assistant may use for [question]. The calendar and
@@ -273,6 +311,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
     final today = dateOnly(now);
     return PlanningContext(
       facts: _facts,
+      rules: _rules,
       goals: widget.controller.goals,
       events: [
         for (final event in events)
@@ -304,6 +343,38 @@ class _AssistantScreenState extends State<AssistantScreen> {
             NoterrController.hasTimeOn(task, day) ? task.planItemId : null,
       );
 
+  static bool get _desktop => const {
+        TargetPlatform.macOS,
+        TargetPlatform.windows,
+        TargetPlatform.linux
+      }.contains(defaultTargetPlatform);
+
+  /// On a computer Enter sends and Shift+Enter starts a new line. Phone
+  /// keyboards have no Shift+Enter, so there Enter stays a new line.
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    final enter = event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    // While a word is still being composed, Enter only confirms that word.
+    if (!_desktop ||
+        !enter ||
+        event is KeyUpEvent ||
+        input.value.isComposingRangeValid) {
+      return KeyEventResult.ignored;
+    }
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      final value = input.value;
+      final at = value.selection.isValid
+          ? value.selection
+          : TextSelection.collapsed(offset: value.text.length);
+      input.value = TextEditingValue(
+          text: value.text.replaceRange(at.start, at.end, '\n'),
+          selection: TextSelection.collapsed(offset: at.start + 1));
+    } else if (event is KeyDownEvent) {
+      unawaited(send());
+    }
+    return KeyEventResult.handled;
+  }
+
   Future<void> ask(String text) async {
     if (busy || listening) return;
     input.text = text;
@@ -317,6 +388,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
     if (speech.isListening) speech.cancel();
     voice.stop();
     input.dispose();
+    inputFocus.dispose();
     super.dispose();
   }
 
@@ -409,6 +481,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
         entry.key.toLowerCase(): entry.value ~/ 60,
     };
     final remembered = <String>[];
+    final rules = <String>[];
+    final forgotten = <String>[];
     String? recommendation;
     final user = {'role': 'user', 'content': text};
     setState(() {
@@ -434,6 +508,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
           goals: session.goals,
           extras: extras,
           onRemember: remembered.addAll,
+          onRules: rules.addAll,
+          onForget: forgotten.addAll,
           onTodos: (draft) => todos = draft,
           onQuestion: (options) => choices = options,
           onSuggestion: (index) => recommendation = todayTasks[index].id,
@@ -466,10 +542,14 @@ class _AssistantScreenState extends State<AssistantScreen> {
         answer,
         if (proposal != null) ...proposal.changes,
         if (todos != null) todos!.labels.join('\n'),
+        if (forgotten.isNotEmpty) 'Forgot: ${forgotten.join('; ')}',
         if (remembered.isNotEmpty) 'Remembered: ${remembered.join('; ')}',
+        if (rules.isNotEmpty) 'Learned: ${rules.join('; ')}',
       ].join('\n\n');
       messages.add({'role': 'assistant', 'content': summary});
-      if (remembered.isNotEmpty) await _remember(remembered);
+      if (remembered.isNotEmpty || rules.isNotEmpty || forgotten.isNotEmpty) {
+        await _learn(remembered, rules, forgotten);
+      }
       // Taking something away always waits for a tap.
       if (session.autoSave && !_removesSomething) {
         await _saveDraft();
@@ -492,6 +572,12 @@ class _AssistantScreenState extends State<AssistantScreen> {
     } finally {
       if (mounted) {
         setState(() => busy = false);
+        // The box is off while the reply loads; put the cursor back.
+        if (_desktop) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) inputFocus.requestFocus();
+          });
+        }
         if (messages.lastOrNull?['role'] == 'assistant') await _saveHistory();
       }
     }
@@ -606,16 +692,16 @@ class _AssistantScreenState extends State<AssistantScreen> {
     const ideas = [
       (
         Icons.calendar_today_outlined,
-        'Help me plan today around my commitments.'
+        'Plan my day with me.'
       ),
       (Icons.schedule_rounded, 'Move my walk to 6 pm just for today.'),
       (
         Icons.center_focus_strong_rounded,
-        'Make weekday mornings a regular focus block.'
+        'Add a focus block every weekday morning.'
       ),
       (
         Icons.checklist_rounded,
-        'Go through my to-dos with me and ask what to keep.'
+        'Clean up my to-dos with me.'
       ),
     ];
     return LayoutBuilder(
@@ -663,8 +749,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
                     const SizedBox(height: 8),
                     Text(
                         session.autoSave
-                            ? 'Schedule changes save automatically.'
-                            : 'Review suggested times before saving.',
+                            ? 'Changes save by themselves.'
+                            : 'You check changes before saving.',
                         style: theme.textTheme.bodySmall,
                         textAlign: TextAlign.center),
                     const SizedBox(height: 24),
@@ -729,12 +815,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
         Expanded(
             child: TextField(
           controller: input,
+          focusNode: inputFocus,
           enabled: !busy && !listening,
           minLines: 1,
           maxLines: 4,
           style: const TextStyle(fontSize: 15, height: 1.4),
           decoration: InputDecoration(
-            hintText: listening ? 'Listening…' : 'Ask or adjust a time',
+            hintText: listening ? 'Listening…' : 'Ask, plan or add a to-do',
             hintMaxLines: 1,
             hintStyle: TextStyle(fontSize: 14, color: colors.onSurfaceVariant),
             isDense: true,
@@ -882,13 +969,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
         ),
         TextButton.icon(
           onPressed: () => input.text =
-              'Help me finish today. Pick one open task and give me a concrete first step for my next focus session.',
+              'What should I do next? Pick one task and give me the first step.',
           icon: const Icon(Icons.bolt_rounded, size: 16),
           label: const Text('What’s next?'),
         ),
         TextButton.icon(
           onPressed: () => input.text =
-              'Plan tomorrow around my unfinished tasks and goals. Leave breathing room and suggest timed blocks.',
+              'Plan tomorrow with my open tasks and goals. Leave some free time.',
           icon: const Icon(Icons.calendar_today_outlined, size: 16),
           label: const Text('Plan tomorrow'),
         ),
