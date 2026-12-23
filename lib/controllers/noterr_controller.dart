@@ -12,6 +12,7 @@ import '../services/local_vault.dart';
 import '../services/obsidian_sync_service.dart';
 import '../services/remote_sync_service.dart';
 import '../services/vault_crypto.dart';
+import '../services/todo_draft.dart';
 import '../services/weekly_summary.dart';
 import '../services/widget_publisher.dart';
 
@@ -666,7 +667,13 @@ class NoterrController extends ChangeNotifier {
   /// away, with its own [Note.noteDate], so a plan made at 21:00 is safe even
   /// if the app is killed overnight.
   Future<Note> ensurePlannedDayNote() async {
-    final day = planningTargetDay;
+    return _ensureBoardFor(planningTargetDay);
+  }
+
+  /// The list for [day], if there is one yet.
+  Note? boardFor(DateTime day) => _dailyBoardFor(day);
+
+  Future<Note> _ensureBoardFor(DateTime day) async {
     final existing = _dailyBoardFor(day);
     if (existing != null) return existing;
     if (_isSameLocalDay(day, DateTime.now())) return ensureTodayTodoNote();
@@ -1180,6 +1187,139 @@ class NoterrController extends ChangeNotifier {
     } catch (e) {
       debugPrint('[WeeklyReview] Obsidian write failed: $e');
     }
+  }
+
+  /// Applies the assistant's checked changes to today's and tomorrow's lists,
+  /// each list in one save. Returns how many were applied: a to-do that is
+  /// gone by now (ticked off a list elsewhere, or a new day) is skipped.
+  Future<int> applyTodos(List<TodoChange> changes) async {
+    if (!isUnlocked) return 0;
+    final today = dateOnly(DateTime.now());
+    final tomorrow = DateTime(today.year, today.month, today.day + 1);
+    bool current(DateTime? day) =>
+        day == null || isSamePlanDate(day, today) || isSamePlanDate(day, tomorrow);
+    final valid = changes
+        .where((c) => current(c.day) && current(c.target?.day))
+        .toList();
+    final days = {
+      for (final c in valid) ...[
+        if (c.day != null) dateOnly(c.day!),
+        if (c.target != null) dateOnly(c.target!.day),
+      ],
+    };
+    for (final day in days) {
+      isSamePlanDate(day, today)
+          ? await ensureTodayTodoNote()
+          : await _ensureBoardFor(day);
+    }
+
+    // No waiting from here to the save, so nothing can change in between.
+    final boards = {for (final day in days) day: _dailyBoardFor(day)!};
+    final lists = {
+      for (final e in boards.entries) e.key: [...e.value.checklist],
+    };
+    final deleted = {
+      for (final e in boards.entries)
+        e.key: e.value.deletedChecklistItemKeys.toSet(),
+    };
+    final touched = <DateTime>{};
+
+    void drop(DateTime day, ChecklistItem item) {
+      lists[day]!.removeWhere((i) => i.id == item.id);
+      deleted[day]!.addAll(_checklistItemKeys(item));
+    }
+
+    void put(DateTime day, ChecklistItem item, int? at, bool? priority) {
+      final list = lists[day]!;
+      if (priority == true) {
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].isFocus) list[i] = list[i].copyWith(isFocus: false);
+        }
+      }
+      final next = priority == null ? item : item.copyWith(isFocus: priority);
+      at == null ? list.add(next) : list[at] = next;
+    }
+
+    var applied = 0;
+    for (final c in valid) {
+      if (c.action == TodoAction.add) {
+        final day = dateOnly(c.day!);
+        put(
+            day,
+            ChecklistItem(
+                text: c.text!,
+                reminderAt: c.reminder?.toUtc(),
+                sectionId: c.section),
+            null,
+            c.priority);
+        touched.add(day);
+        applied++;
+        continue;
+      }
+      final day = dateOnly(c.target!.day);
+      final index = lists[day]!.indexWhere((i) => i.id == c.target!.id);
+      if (index == -1) continue;
+      final item = lists[day]![index];
+      switch (c.action) {
+        case TodoAction.edit:
+          put(
+              day,
+              item.copyWith(
+                text: c.text,
+                reminderAt: c.reminder?.toUtc(),
+                clearReminder: c.clearReminder,
+                reminderDone:
+                    c.reminder != null || c.clearReminder ? false : null,
+                sectionId: c.section,
+                clearSectionId: c.clearSection,
+              ),
+              index,
+              c.priority);
+        case TodoAction.done:
+          put(day, item.copyWith(done: true), index, null);
+        case TodoAction.undone:
+          put(day, item.copyWith(done: false), index, null);
+        case TodoAction.remove:
+          drop(day, item);
+        case TodoAction.move:
+          final to = dateOnly(c.day!);
+          drop(day, item);
+          put(to, ChecklistItem(text: item.text, sectionId: item.sectionId),
+              null, null);
+          touched.add(to);
+        case TodoAction.add:
+          break;
+      }
+      touched.add(day);
+      applied++;
+    }
+
+    for (final day in touched) {
+      final keys = deleted[day]!;
+      for (final item in lists[day]!) {
+        keys.removeAll(_checklistItemKeys(item));
+      }
+      await updateNote(boards[day]!.copyWith(
+          checklist: lists[day], deletedChecklistItemKeys: keys.toList()));
+    }
+    return applied;
+  }
+
+  /// Takes the open tasks of removed routine blocks off today's list.
+  Future<void> dropBlocks(Set<String> blockIds) async {
+    final board = todayTodoNote;
+    if (board == null || blockIds.isEmpty) return;
+    final gone = board.checklist
+        .where((i) =>
+            !i.done &&
+            i.planId == routineId &&
+            blockIds.contains(i.planItemId))
+        .toList();
+    if (gone.isEmpty) return;
+    await updateNote(board.copyWith(
+      checklist: board.checklist.where((i) => !gone.contains(i)).toList(),
+      deletedChecklistItemKeys: _deletedChecklistKeys(board, gone),
+    ));
   }
 
   /// Whether [item] is one of [day]'s own routine blocks. A block carried over

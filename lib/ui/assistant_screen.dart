@@ -12,7 +12,9 @@ import 'focus_session.dart';
 import 'ai_connection_dialog.dart';
 import '../services/calendar_service.dart';
 import '../services/day_coach.dart';
+import '../services/evening_reminder_service.dart';
 import '../services/routine_assistant.dart';
+import '../services/todo_draft.dart';
 import 'progress_screen.dart';
 
 // Owned by the unlocked workspace and released when the user locks Noterr.
@@ -22,6 +24,10 @@ class AssistantSession {
   final messages = <Map<String, String>>[];
   AiConnection? connection;
   RoutineDraft? draft;
+  TodoDraft? todos;
+
+  /// Answers to tap for the assistant's last question.
+  List<String> choices = const [];
   DateTime? revision;
   bool aloud = false;
   bool loaded = false;
@@ -36,7 +42,13 @@ class AssistantSession {
 
 class AssistantScreen extends StatefulWidget {
   const AssistantScreen(
-      {super.key, required this.controller, required this.session});
+      {super.key,
+      required this.controller,
+      required this.session,
+      this.client});
+
+  /// Replaced in tests.
+  final http.Client? client;
   final AssistantSession session;
   final NoterrController controller;
   @override
@@ -47,7 +59,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
   final input = TextEditingController();
   final speech = SpeechToText();
   final voice = FlutterTts();
-  final client = http.Client();
+  late final client = widget.client ?? http.Client();
   bool busy = false, listening = false;
   AssistantSession get session => widget.session;
   List<Map<String, String>> get messages => session.messages;
@@ -232,8 +244,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
 
   /// Everything the assistant may use for [question]. The calendar and
   /// Obsidian are read only when the user switched them on.
-  Future<PlanningContext> _planningContext(
-      String question, List<ChecklistItem> tasks) async {
+  Future<PlanningContext> _planningContext(String question,
+      List<ChecklistItem> tasks, List<ChecklistItem> tomorrow) async {
     final now = DateTime.now();
     final memory = widget.controller.assistantMemory;
     final url = memory['calendarUrl'] as String? ?? '';
@@ -271,8 +283,26 @@ class _AssistantScreenState extends State<AssistantScreen> {
         for (final (i, task) in tasks.indexed)
           if (!task.done && !NoterrController.hasTimeOn(task, now)) i: task.id,
       },
+      sections: widget.controller.taskSections,
+      todos: {
+        for (final (i, task) in [...tasks, ...tomorrow].indexed)
+          i: _todoRef(
+              task,
+              i < tasks.length
+                  ? today
+                  : DateTime(today.year, today.month, today.day + 1)),
+      },
     );
   }
+
+  TodoRef _todoRef(ChecklistItem task, DateTime day) => TodoRef(
+        id: task.id,
+        text: task.text.trim(),
+        day: day,
+        done: task.done,
+        blockId:
+            NoterrController.hasTimeOn(task, day) ? task.planItemId : null,
+      );
 
   Future<void> ask(String text) async {
     if (busy || listening) return;
@@ -363,6 +393,16 @@ class _AssistantScreenState extends State<AssistantScreen> {
             .where((item) => item.text.trim().isNotEmpty)
             .toList() ??
         [];
+    final now = DateTime.now();
+    final tomorrow = DateTime(now.year, now.month, now.day + 1);
+    final tomorrowTasks = widget.controller
+            .boardFor(tomorrow)
+            ?.checklist
+            .where((item) => item.text.trim().isNotEmpty)
+            .toList() ??
+        [];
+    TodoDraft? todos;
+    var choices = const <String>[];
     final spent = {
       for (final entry in timeByTask(widget.controller.timeEntries,
           DateTime(2000), DateTime.now().add(const Duration(days: 1))))
@@ -373,11 +413,19 @@ class _AssistantScreenState extends State<AssistantScreen> {
     final user = {'role': 'user', 'content': text};
     setState(() {
       busy = true;
+      // A change that was never confirmed is dropped; keep the chat honest.
+      if (_hasDraft) {
+        messages.last['content'] =
+            '${messages.last["content"]}\n\nNot saved.';
+      }
       messages.add(user);
       input.clear();
+      session.draft = null;
+      session.todos = null;
+      session.choices = const [];
     });
     try {
-      final extras = await _planningContext(text, todayTasks);
+      final extras = await _planningContext(text, todayTasks, tomorrowTasks);
       if (!mounted) return;
       final (answer, proposal) = await RoutineAssistant(client).reply(
           session.connection!,
@@ -386,6 +434,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
           goals: session.goals,
           extras: extras,
           onRemember: remembered.addAll,
+          onTodos: (draft) => todos = draft,
+          onQuestion: (options) => choices = options,
           onSuggestion: (index) => recommendation = todayTasks[index].id,
           tasks: [
             for (final task in todayTasks)
@@ -394,28 +444,34 @@ class _AssistantScreenState extends State<AssistantScreen> {
                 'task': task.text,
                 'done': task.done,
                 'priority': task.isFocus,
+                if (task.sectionId != null) 'section': task.sectionId,
                 if ((spent[taskKey(task.text)] ?? 0) > 0)
                   'minutesSpent': spent[taskKey(task.text)],
               },
-            for (final task in widget.controller.plannedOwnTasks)
+            for (final task in tomorrowTasks)
               {
-                'day': dayKey(widget.controller.planningTargetDay),
-                'task': task,
-                'done': false
+                'day': dayKey(tomorrow),
+                'task': task.text,
+                'done': task.done,
+                if (task.sectionId != null) 'section': task.sectionId,
               }
           ]);
       if (!mounted) return;
       session.recommendedId = recommendation;
       session.revision = current?.updatedAt;
       session.draft = proposal;
+      session.todos = todos;
+      session.choices = choices;
       final summary = [
         answer,
         if (proposal != null) ...proposal.changes,
+        if (todos != null) todos!.labels.join('\n'),
         if (remembered.isNotEmpty) 'Remembered: ${remembered.join('; ')}',
       ].join('\n\n');
       messages.add({'role': 'assistant', 'content': summary});
       if (remembered.isNotEmpty) await _remember(remembered);
-      if (session.autoSave && proposal != null) {
+      // Taking something away always waits for a tap.
+      if (session.autoSave && !_removesSomething) {
         await _saveDraft();
       }
       if (mounted && aloud) speak(messages.last['content']!);
@@ -461,8 +517,51 @@ class _AssistantScreenState extends State<AssistantScreen> {
     }
   }
 
+  bool get _hasDraft => session.draft != null || session.todos != null;
+
+  bool get _removesSomething =>
+      session.draft?.removesBlocks == true ||
+      session.todos?.hasRemovals == true;
+
+  Future<void> discard() async {
+    if (busy) return;
+    setState(() {
+      session.draft = null;
+      session.todos = null;
+      messages.last['content'] =
+          '${messages.last["content"]}\n\nNot saved. Nothing was changed.';
+    });
+    await _saveHistory();
+  }
+
+  Future<void> _saveTodos() async {
+    final todos = session.todos;
+    if (todos == null || !mounted || !widget.controller.isUnlocked) return;
+    try {
+      final focused = session.focus.task?.id;
+      if (focused != null &&
+          todos.changes.any((c) =>
+              c.target?.id == focused &&
+              const {TodoAction.done, TodoAction.remove, TodoAction.move}
+                  .contains(c.action))) {
+        session.focus.stop();
+      }
+      final applied = await widget.controller.applyTodos(todos.changes);
+      unawaited(EveningReminderService.instance.reschedule());
+      if (!mounted) return;
+      session.todos = null;
+      final missing = todos.changes.length - applied;
+      messages.last['content'] = '${messages.last["content"]}\n\n'
+          '${applied == 0 ? 'Nothing was changed: these to-dos are no longer there.' : 'To-do list updated.'}'
+          '${applied > 0 && missing > 0 ? ' $missing no longer there, skipped.' : ''}';
+    } catch (_) {
+      notice('Couldn’t confirm the change. Check your list.');
+    }
+  }
+
   Future<void> _saveDraft() async {
-    if (session.draft == null || !widget.controller.isUnlocked) return;
+    if (!_hasDraft || !widget.controller.isUnlocked) return;
+    if (session.draft == null) return _saveTodos();
     if (routine?.updatedAt != session.revision) {
       notice('Your routine changed. Ask for a fresh plan.');
       return;
@@ -478,6 +577,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
         ..sort((a, b) => a.textOn(now).compareTo(b.textOn(now)));
       await widget.controller.savePlan(plan);
       await widget.controller.linkBlocks(session.draft!.links);
+      await widget.controller.dropBlocks(session.draft!.droppedToday);
       if (session.recommendedId == null) {
         for (final item in changed) {
           final task = widget.controller.openTasksToday
@@ -495,7 +595,9 @@ class _AssistantScreenState extends State<AssistantScreen> {
           '${messages.last["content"]}\n\nSaved to My routine.';
     } catch (_) {
       notice('Couldn’t confirm the save. Check Plans.');
+      return;
     }
+    await _saveTodos();
   }
 
   Widget _starters(BuildContext context) {
@@ -510,6 +612,10 @@ class _AssistantScreenState extends State<AssistantScreen> {
       (
         Icons.center_focus_strong_rounded,
         'Make weekday mornings a regular focus block.'
+      ),
+      (
+        Icons.checklist_rounded,
+        'Go through my to-dos with me and ask what to keep.'
       ),
     ];
     return LayoutBuilder(
@@ -698,15 +804,21 @@ class _AssistantScreenState extends State<AssistantScreen> {
   }
 
   Widget _conversation(ColorScheme colors) {
-    final hasDraft = session.draft != null && !busy;
+    final hasDraft = _hasDraft && !busy;
     return ListView.builder(
       reverse: true,
       padding: const EdgeInsets.symmetric(vertical: 16),
       itemCount: messages.length + (hasDraft ? 1 : 0),
       itemBuilder: (context, index) {
         if (hasDraft && index == 0) {
-          return FilledButton(
-              onPressed: apply, child: const Text('Save these changes'));
+          return Wrap(spacing: 10, runSpacing: 6, children: [
+            FilledButton(
+                onPressed: apply,
+                child: Text(_removesSomething
+                    ? 'Remove and save'
+                    : 'Save these changes')),
+            TextButton(onPressed: discard, child: const Text('Don’t change')),
+          ]);
         }
         final message =
             messages[messages.length - 1 - index + (hasDraft ? 1 : 0)];
@@ -737,6 +849,19 @@ class _AssistantScreenState extends State<AssistantScreen> {
                       index == 0 &&
                       session.recommendedId != null)
                     _recommendation(),
+                  if (!busy &&
+                      !fromUser &&
+                      index == (hasDraft ? 1 : 0) &&
+                      session.choices.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Wrap(spacing: 8, runSpacing: 8, children: [
+                        for (final choice in session.choices)
+                          ActionChip(
+                              label: Text(choice),
+                              onPressed: () => ask(choice)),
+                      ]),
+                    ),
                 ]),
           ),
         );

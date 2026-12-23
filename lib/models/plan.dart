@@ -103,6 +103,8 @@ class PlanItem {
   bool occursOn(DateTime value, Plan plan) {
     if (!createsDailyTask) return false;
     final date = dateOnly(value);
+    // An empty text for a day means: skipped that day.
+    if (dayOverrides[_formatPlanDate(date)]?.isEmpty == true) return false;
     if (date.isBefore(plan.startDate) || date.isAfter(plan.endDate)) {
       return false;
     }
