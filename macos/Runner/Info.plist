@@ -28,5 +28,9 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Dictate a message to your planning assistant.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Turn spoken planning requests into editable text.</string>
 </dict>
 </plist>

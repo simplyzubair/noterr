@@ -179,10 +179,28 @@ class ObsidianSyncService {
     await _writeDaySection(date, buf.toString());
   }
 
+  // A slow Android folder write must finish before the next edit reads it.
+  final Map<String, Future<void>> _dayWrites = {};
+
   Future<void> _writeDaySection(DateTime date, String section) async {
     if (!isConfigured) return;
     final path = _dailyRel(date);
-    final existing = await _vault.read(path) ?? '';
+    final vault = _vault;
+    final previous = _dayWrites[path] ?? Future<void>.value();
+    final write = previous.catchError((Object _) {}).then((_) async {
+      if (!isConfigured || !identical(vault, _vault)) return;
+      await _writeSection(vault, path, section);
+    });
+    _dayWrites[path] = write;
+    try {
+      await write;
+    } finally {
+      if (identical(_dayWrites[path], write)) _dayWrites.remove(path);
+    }
+  }
+
+  Future<void> _writeSection(VaultFs vault, String path, String section) async {
+    final existing = await vault.read(path) ?? '';
     final String next;
     if (existing.contains(_sectionHeader)) {
       next = _replaceSection(existing, section);
@@ -190,8 +208,9 @@ class ObsidianSyncService {
       final trimmed = existing.trimRight();
       next = trimmed.isEmpty ? section : '$trimmed\n\n$section';
     }
-    await _writeIfChanged(path, next);
-    final mod = await _vault.modified(path);
+    if (next != existing) await vault.write(path, next);
+    if (!isConfigured || !identical(vault, _vault)) return;
+    final mod = await vault.modified(path);
     if (mod != null) _lastKnownModified[path] = mod;
   }
 

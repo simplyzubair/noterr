@@ -4,6 +4,14 @@ import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 
 const _planUuid = Uuid();
+const routineId = 'assistant-routine';
+
+DateTime? routineStart(String text, DateTime day) {
+  final match = RegExp(r'^([01]\d|2[0-3]):([0-5]\d)–').firstMatch(text);
+  if (match == null) return null;
+  return DateTime(day.year, day.month, day.day,
+      int.parse(match[1]!), int.parse(match[2]!)).toUtc();
+}
 
 enum PlanItemKind {
   outcome,
@@ -55,6 +63,7 @@ class PlanItem {
     this.cadence = PlanCadence.once,
     this.weekdays = const [],
     this.scheduledDate,
+    this.dayOverrides = const {},
   }) : id = id ?? _planUuid.v4();
 
   factory PlanItem.fromJson(Map<String, dynamic> json) => PlanItem(
@@ -69,6 +78,7 @@ class PlanItem {
             .toSet()
             .toList()
           ..sort(),
+        dayOverrides: Map<String, String>.from(json['dayOverrides'] ?? const {}),
         scheduledDate: _parsePlanDate(json['scheduledDate'] as String?),
       );
 
@@ -78,6 +88,9 @@ class PlanItem {
   final PlanCadence cadence;
   final List<int> weekdays;
   final DateTime? scheduledDate;
+  final Map<String, String> dayOverrides;
+
+  String textOn(DateTime date) => dayOverrides[_formatPlanDate(date)] ?? text;
 
   bool get createsDailyTask =>
       kind == PlanItemKind.task || kind == PlanItemKind.habit;
@@ -107,10 +120,12 @@ class PlanItem {
     List<int>? weekdays,
     DateTime? scheduledDate,
     bool clearScheduledDate = false,
+    Map<String, String>? dayOverrides,
   }) {
     return PlanItem(
       id: id,
       text: text ?? this.text,
+      dayOverrides: dayOverrides ?? this.dayOverrides,
       kind: kind ?? this.kind,
       cadence: cadence ?? this.cadence,
       weekdays: weekdays ?? this.weekdays,
@@ -125,6 +140,7 @@ class PlanItem {
         'kind': kind.name,
         'cadence': cadence.name,
         'weekdays': weekdays,
+        if (dayOverrides.isNotEmpty) 'dayOverrides': dayOverrides,
         'scheduledDate': _formatPlanDate(scheduledDate),
       };
 }

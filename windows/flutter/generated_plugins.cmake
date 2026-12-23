@@ -6,7 +6,9 @@ list(APPEND FLUTTER_PLUGIN_LIST
   desktop_multi_window
   file_selector_windows
   flutter_secure_storage_windows
+  flutter_tts
   screen_retriever_windows
+  speech_to_text_windows
   tray_manager
   url_launcher_windows
   window_manager

@@ -20,6 +20,8 @@ import '../services/update_service.dart';
 import '../services/vault_fs.dart';
 import 'note_colors.dart';
 import 'plans_screen.dart';
+import 'assistant_screen.dart';
+import 'focus_session.dart';
 
 class WorkspaceScreen extends StatefulWidget {
   const WorkspaceScreen({
@@ -96,6 +98,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       windowManager.removeListener(this);
       trayManager.removeListener(this);
     }
+    _assistantSession.focus.dispose();
     _reminderTimer?.cancel();
     _updateTimer?.cancel();
     _updateLifecycle?.dispose();
@@ -684,8 +687,42 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     );
   }
 
+  final _assistantSession = AssistantSession();
+
+  void _openAssistant() {
+    Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => AssistantScreen(
+              controller: widget.controller, session: _assistantSession),
+        ));
+  }
+
+  Rect? _normalBounds;
+
+  Future<void> _toggleCompact() async {
+    final previous = _normalBounds;
+    if (previous == null) {
+      final bounds = await windowManager.getBounds();
+      if (!mounted) return;
+      setState(() => _normalBounds = bounds);
+      await windowManager.setMinimumSize(const Size(360, 380));
+      await windowManager.setSize(const Size(420, 540));
+      await windowManager.setAlwaysOnTop(true);
+    } else {
+      await windowManager.setAlwaysOnTop(false);
+      await windowManager.setMinimumSize(const Size(860, 560));
+      await windowManager.setBounds(previous);
+      if (mounted) setState(() => _normalBounds = null);
+    }
+  }
+
   void _openMore(String value) {
     switch (value) {
+      case 'sections':
+        unawaited(_editTaskSections());
+      case 'save':
+        unawaited(_saveNow());
       case 'plans':
         unawaited(_openPlans());
       case 'history':
@@ -935,30 +972,76 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       animation: widget.controller,
       builder: (context, _) {
         final dailyBoard = widget.controller.todayTodoNote;
+        final narrow = MediaQuery.sizeOf(context).width < 540;
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Noterr'),
+            title: const Text('Noterr', overflow: TextOverflow.ellipsis),
             actions: [
-              IconButton(
-                tooltip: 'Plan tomorrow',
-                onPressed: () =>
-                    unawaited(EveningReminderService.instance.openPlanner()),
-                icon: const Icon(Icons.edit_calendar_outlined),
-              ),
-              IconButton(
-                tooltip: 'To-do sections',
-                onPressed: () => unawaited(_editTaskSections()),
-                icon: const Icon(Icons.segment),
-              ),
-              IconButton(
-                tooltip: 'Save and sync',
-                onPressed: _saveNow,
-                icon: const Icon(Icons.save_outlined),
-              ),
+              if (Platform.isMacOS)
+                IconButton(
+                  tooltip: _normalBounds == null
+                      ? 'Float Today on desktop'
+                      : 'Restore window',
+                  onPressed: _toggleCompact,
+                  icon: Icon(_normalBounds == null
+                      ? Icons.picture_in_picture_alt
+                      : Icons.open_in_full),
+                ),
+              if (MediaQuery.sizeOf(context).width >= 640)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: FilledButton.tonalIcon(
+                    onPressed: _openAssistant,
+                    style: FilledButton.styleFrom(
+                        backgroundColor:
+                            Theme.of(context).colorScheme.primaryContainer,
+                        foregroundColor:
+                            Theme.of(context).colorScheme.onPrimaryContainer,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10))),
+                    icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+                    label: const Text('Assistant'),
+                  ),
+                )
+              else
+                IconButton(
+                    tooltip: 'Planning assistant',
+                    onPressed: _openAssistant,
+                    icon: const Icon(Icons.auto_awesome_rounded)),
+              if (!narrow && _normalBounds == null) ...[
+                IconButton(
+                  tooltip: 'Plan tomorrow',
+                  onPressed: () =>
+                      unawaited(EveningReminderService.instance.openPlanner()),
+                  icon: const Icon(Icons.edit_calendar_outlined),
+                ),
+                IconButton(
+                  tooltip: 'To-do sections',
+                  onPressed: () => unawaited(_editTaskSections()),
+                  icon: const Icon(Icons.segment),
+                ),
+                IconButton(
+                  tooltip: 'Save and sync',
+                  onPressed: _saveNow,
+                  icon: const Icon(Icons.save_outlined),
+                ),
+              ],
               PopupMenuButton<String>(
                 tooltip: 'More',
                 onSelected: _openMore,
                 itemBuilder: (_) => [
+                  if (narrow || _normalBounds != null) ...[
+                    const PopupMenuItem(
+                        value: 'sections',
+                        child: ListTile(
+                            leading: Icon(Icons.segment),
+                            title: Text('To-do sections'))),
+                    const PopupMenuItem(
+                        value: 'save',
+                        child: ListTile(
+                            leading: Icon(Icons.save_outlined),
+                            title: Text('Save and sync'))),
+                  ],
                   const PopupMenuItem(
                     value: 'plans',
                     child: ListTile(
@@ -1016,7 +1099,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 onPressed: widget.controller.lock,
                 icon: const Icon(Icons.lock_outline),
               ),
-              if (_isDesktop)
+              if (_isDesktop && _normalBounds == null)
                 IconButton(
                   tooltip: 'Exit Noterr',
                   onPressed: _exitApp,
@@ -1027,8 +1110,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           body: SafeArea(
             child: Column(
               children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 880),
+                  child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: FocusBar(_assistantSession.focus,
+                          controller: widget.controller, onBlocked: (prompt) {
+                        _assistantSession.checkIn = prompt;
+                        _openAssistant();
+                      })),
+                ),
                 if (_updateInfo != null && !_updateDismissed)
                   _UpdateBanner(
+                    controller: widget.controller,
+                    onInstalled: _exitApp,
                     info: _updateInfo!,
                     onDismiss: () => setState(() => _updateDismissed = true),
                   ),
@@ -1039,6 +1134,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           controller: widget.controller,
                           note: dailyBoard,
                           showTitle: false,
+                          focus: _assistantSession.focus,
                         ),
                 ),
               ],
@@ -1107,11 +1203,13 @@ class _ItemEditor extends StatefulWidget {
     required this.controller,
     required this.note,
     this.showTitle = true,
+    this.focus,
   });
 
   final NoterrController controller;
   final Note note;
   final bool showTitle;
+  final FocusSession? focus;
 
   @override
   State<_ItemEditor> createState() => _ItemEditorState();
@@ -1251,8 +1349,10 @@ class _ItemEditorState extends State<_ItemEditor> {
         taskSections: widget.controller.taskSections,
         planTitle: widget.controller.planById(item.planId)?.title,
         focusNode: _focusNodeFor(item),
-        onToggle: () =>
-            widget.controller.toggleChecklistItem(widget.note, item),
+        onToggle: () {
+          if (widget.focus?.task?.id == item.id) widget.focus?.stop();
+          widget.controller.toggleChecklistItem(widget.note, item);
+        },
         onText: (text) =>
             widget.controller.updateChecklistItem(widget.note, item, text),
         onSection: (section) => widget.controller.updateChecklistItem(
@@ -1264,6 +1364,9 @@ class _ItemEditorState extends State<_ItemEditor> {
         ),
         onEnter: () => _addChecklistItem(after: item),
         onFocus: () => widget.controller.toggleFocusTask(widget.note, item),
+        onStart: widget.focus == null || item.done || item.text.trim().isEmpty
+            ? null
+            : () => widget.focus!.start(context, item),
         onReminder: () => _pickReminder(item),
         onRemove: () =>
             widget.controller.removeChecklistItem(widget.note, item),
@@ -1272,14 +1375,27 @@ class _ItemEditorState extends State<_ItemEditor> {
   @override
   Widget build(BuildContext context) {
     final note = widget.note;
+    final scheme = Theme.of(context).colorScheme;
+    final tasks = note.checklist.where((item) => item.text.trim().isNotEmpty);
+    final finished = tasks.where((item) => item.done).length;
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 540;
+    final gutter =
+        ((width - 860) / 2).clamp(compact ? 10.0 : 28.0, double.infinity);
     return ListView(
-      padding: const EdgeInsets.all(14),
+      padding:
+          EdgeInsets.symmetric(horizontal: gutter, vertical: compact ? 12 : 28),
       children: [
         Material(
-          color: noteColor(note.colorHex).withValues(alpha: note.opacity),
-          borderRadius: BorderRadius.circular(8),
+          color: note.colorHex == 'FFF4B8' && !widget.showTitle
+              ? scheme.surfaceContainerLowest
+              : noteColor(note.colorHex).withValues(alpha: note.opacity),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(
+                  color: scheme.outlineVariant.withValues(alpha: 0.7))),
           child: Padding(
-            padding: const EdgeInsets.all(14),
+            padding: EdgeInsets.all(compact ? 16 : 28),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1303,8 +1419,9 @@ class _ItemEditorState extends State<_ItemEditor> {
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Row(
                       children: [
-                        const Icon(Icons.today_outlined),
-                        const SizedBox(width: 10),
+                        Icon(Icons.today_rounded,
+                            color: scheme.primary, size: 23),
+                        const SizedBox(width: 12),
                         Expanded(
                           child: Text(
                             note.title,
@@ -1324,25 +1441,49 @@ class _ItemEditorState extends State<_ItemEditor> {
                       ],
                     ),
                   ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: _DailyQuoteStrip(quote: DailyQuote.forDate()),
-                ),
+                if (tasks.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _DailyQuoteStrip(quote: DailyQuote.forDate()),
+                  )
+                else
+                  Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Row(children: [
+                        Expanded(
+                            child: LinearProgressIndicator(
+                                value: finished / tasks.length,
+                                borderRadius: BorderRadius.circular(4),
+                                minHeight: 6)),
+                        const SizedBox(width: 14),
+                        Text('$finished of ${tasks.length} done',
+                            style: Theme.of(context).textTheme.labelMedium),
+                      ])),
                 if (note.supportsBody)
                   TextField(
                     controller: _body,
                     onChanged: (value) => widget.controller.updateNote(
                       note.copyWith(body: value),
                     ),
-                    minLines: note.supportsChecklist ? 4 : 8,
+                    minLines: note.supportsChecklist ? (compact ? 2 : 3) : 8,
                     maxLines: null,
-                    decoration: const InputDecoration(
-                      border: InputBorder.none,
-                      hintText: 'Today notes',
+                    decoration: InputDecoration(
+                      fillColor: scheme.surfaceContainerLow,
+                      contentPadding: const EdgeInsets.all(16),
+                      hintText: 'Write a note…',
                     ),
                   ),
                 if (note.supportsChecklist) ...[
-                  const SizedBox(height: 8),
+                  SizedBox(height: compact ? 20 : 28),
+                  Row(children: [
+                    Expanded(
+                        child: Text('Tasks',
+                            style: Theme.of(context).textTheme.titleMedium)),
+                    TextButton.icon(
+                        onPressed: () => _addChecklistItem(),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Add task')),
+                  ]),
                   if (widget.controller.taskSections.isNotEmpty)
                     Align(
                       alignment: Alignment.centerRight,
@@ -1370,20 +1511,8 @@ class _ItemEditorState extends State<_ItemEditor> {
                         ),
                       ),
                     ),
-                  if (note.checklist.isEmpty)
-                    FilledButton.icon(
-                      onPressed: () => _addChecklistItem(),
-                      icon: const Icon(Icons.add),
-                      label: const Text('Add first task'),
-                    )
-                  else
-                    ..._sectionedTaskRows(note),
-                  const SizedBox(height: 8),
-                  TextButton.icon(
-                    onPressed: () => _addChecklistItem(),
-                    icon: const Icon(Icons.add_task),
-                    label: const Text('Add task'),
-                  ),
+                  const SizedBox(height: 12),
+                  ..._sectionedTaskRows(note),
                 ],
                 const SizedBox(height: 10),
                 Align(
@@ -1432,9 +1561,30 @@ class _ItemEditorState extends State<_ItemEditor> {
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
           children: [
+            if (!item.done) ...[
+              ListTile(
+                leading: const Icon(Icons.timer_outlined),
+                title: const Text('Focus until the alert'),
+                subtitle: Text(item.reminderAt == null
+                    ? 'Keep Noterr open for the alert.'
+                    : 'Replaces this task’s reminder. Keep Noterr open.'),
+              ),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                children: [
+                  for (final minutes in [15, 25, 45, 60])
+                    ActionChip(
+                      label: Text('$minutes min'),
+                      onPressed: () => Navigator.pop(context, '$minutes'),
+                    ),
+                ],
+              ),
+              const Divider(),
+            ],
             ListTile(
               leading: const Icon(Icons.today_outlined),
               title: const Text('Later today'),
@@ -1465,10 +1615,10 @@ class _ItemEditorState extends State<_ItemEditor> {
       'today' => DateTime(now.year, now.month, now.day, 17),
       'tomorrow' => DateTime(now.year, now.month, now.day + 1, 9),
       'pick' => await _pickDateTime(now),
-      'remove' => null,
-      _ => null,
+      'remove' || null => null,
+      _ => now.add(Duration(minutes: int.parse(action))),
     };
-    if (action == null) return;
+    if (!mounted || (dueAt == null && action != 'remove')) return;
     await widget.controller.setChecklistReminder(widget.note, item, dueAt);
   }
 
@@ -1510,7 +1660,7 @@ class _DailyQuoteStrip extends StatelessWidget {
             quote,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   fontWeight: FontWeight.w600,
-                  color: Colors.black.withValues(alpha: 0.62),
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
           ),
         ),
@@ -1579,6 +1729,7 @@ class _ChecklistRow extends StatefulWidget {
     required this.onSection,
     required this.onEnter,
     required this.onFocus,
+    required this.onStart,
     required this.onReminder,
     required this.onRemove,
   });
@@ -1592,6 +1743,7 @@ class _ChecklistRow extends StatefulWidget {
   final ValueChanged<String?> onSection;
   final VoidCallback onEnter;
   final VoidCallback onFocus;
+  final VoidCallback? onStart;
   final VoidCallback onReminder;
   final VoidCallback onRemove;
 
@@ -1628,19 +1780,19 @@ class _ChecklistRowState extends State<_ChecklistRow> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: 10),
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: widget.item.isFocus
               ? scheme.primaryContainer
-              : Colors.white.withValues(alpha: 0.72),
+              : scheme.surfaceContainerLow,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: scheme.outlineVariant.withValues(alpha: 0.5),
           ),
         ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(6, 6, 4, 8),
+          padding: const EdgeInsets.fromLTRB(10, 8, 8, 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1693,10 +1845,10 @@ class _ChecklistRowState extends State<_ChecklistRow> {
               ),
               Padding(
                 // Lines the buttons' text up with the task text above.
-                padding: const EdgeInsets.only(left: 34, right: 4),
+                padding: const EdgeInsets.fromLTRB(34, 4, 8, 2),
                 child: Wrap(
-                  spacing: 4,
-                  runSpacing: 4,
+                  spacing: 8,
+                  runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     if (widget.taskSections.isNotEmpty)
@@ -1723,6 +1875,12 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                           selected: false,
                         ),
                       ),
+                    if (widget.onStart != null)
+                      _TinyTaskAction(
+                          icon: Icons.play_arrow,
+                          label: 'Start',
+                          selected: true,
+                          onPressed: widget.onStart),
                     if (widget.planTitle != null)
                       _PlanTaskMeta(widget.planTitle!),
                     _TinyTaskAction(
@@ -2017,6 +2175,42 @@ class _HistoryScreen extends StatefulWidget {
 }
 
 class _HistoryScreenState extends State<_HistoryScreen> {
+  bool clearing = false;
+
+  Future<void> _clearPast() async {
+    final controller = widget.controller;
+    final now = DateTime.now();
+    final cutoff = DateTime(now.year, now.month, now.day);
+    final count = controller.previousTaskCount(cutoff);
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+                title: const Text('Clear previous tasks?'),
+                content: Text(
+                    'Delete $count task entries from before ${DateFormat.yMMMd().format(cutoff)}, including carryovers in Today and synced copies. Keep daily notes and plans.'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancel')),
+                  if (count > 0)
+                    FilledButton(
+                        onPressed: () => Navigator.pop(context, true),
+                        child: const Text('Delete previous tasks')),
+                ]));
+    if (!mounted || confirmed != true) return;
+    setState(() => clearing = true);
+    try {
+      await controller.clearPreviousTasks(cutoff);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(controller.syncState == SyncState.error
+              ? 'Cleared locally. Sync pending.'
+              : 'Cleared $count previous task entries.')));
+    } finally {
+      if (mounted) setState(() => clearing = false);
+    }
+  }
+
   final _search = TextEditingController();
 
   @override
@@ -2044,7 +2238,15 @@ class _HistoryScreenState extends State<_HistoryScreen> {
           grouped[month]![day]!.add(note);
         }
         return Scaffold(
-          appBar: AppBar(title: const Text('Last 365 Days')),
+          appBar: AppBar(title: const Text('Last 365 Days'), actions: [
+            if (clearing)
+              const CircularProgressIndicator()
+            else
+              IconButton(
+                  tooltip: 'Clear previous tasks',
+                  onPressed: _clearPast,
+                  icon: const Icon(Icons.delete_sweep_outlined)),
+          ]),
           body: Column(
             children: [
               Padding(
@@ -2333,7 +2535,13 @@ extension _FirstOrNull<T> on Iterable<T> {
 // ── Update banner ────────────────────────────────────────────────────────────
 
 class _UpdateBanner extends StatefulWidget {
-  const _UpdateBanner({required this.info, required this.onDismiss});
+  const _UpdateBanner(
+      {required this.info,
+      required this.onDismiss,
+      required this.controller,
+      required this.onInstalled});
+  final NoterrController controller;
+  final Future<void> Function() onInstalled;
 
   final UpdateInfo info;
   final VoidCallback onDismiss;
@@ -2399,6 +2607,15 @@ class _UpdateBannerState extends State<_UpdateBanner> {
                 ),
                 onPressed: () async {
                   setState(() => _isDownloading = true);
+                  if (Platform.isMacOS) {
+                    try {
+                      await widget.controller.saveNow();
+                    } catch (_) {
+                      if (mounted) setState(() => _isDownloading = false);
+                      return;
+                    }
+                    if (!mounted) return;
+                  }
                   final outcome = await UpdateService.downloadAndInstallUpdate(
                     widget.info,
                   );
@@ -2408,6 +2625,10 @@ class _UpdateBannerState extends State<_UpdateBanner> {
                     _installing = outcome == UpdateOutcome.installing;
                     _needsPermission = outcome == UpdateOutcome.needsPermission;
                   });
+                  if (_installing && Platform.isMacOS) {
+                    await widget.onInstalled();
+                    return;
+                  }
                   if (_installing) {
                     // Still running after 2 minutes: the "allow changes"
                     // prompt was refused. Offer the button again.

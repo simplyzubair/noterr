@@ -342,6 +342,7 @@ class NoterrController extends ChangeNotifier {
     final plan = value.copyWith(updatedAt: DateTime.now().toUtc());
     final encoded = const JsonEncoder.withIndent('  ').convert(plan.toJson());
     final existing = _planNoteById(plan.id);
+    final previous = plan.id == routineId ? planById(plan.id) : null;
     if (existing == null) {
       final note = Note.blank(_deviceId, type: NoteType.note).copyWith(
         title: plan.title,
@@ -366,6 +367,37 @@ class NoterrController extends ChangeNotifier {
           showOnMobileWidget: false,
         ),
       );
+    }
+    final board = todayTodoNote;
+    if (previous != null && board != null) {
+      final day = board.dayKey;
+      final before = {
+        for (final item in previous.itemsFor(day)) item.id: item.textOn(day)
+      };
+      final after = {
+        for (final item in plan.itemsFor(day)) item.id: item.textOn(day)
+      };
+      var changed = false;
+      final tasks = board.checklist.map((task) {
+        final text = after[task.planItemId];
+        if (task.done ||
+            task.planId != plan.id ||
+            text == null ||
+            text == task.text ||
+            task.text != before[task.planItemId]) return task;
+        changed = true;
+        final start = routineStart(text, day);
+        if (task.reminderAt != null &&
+            task.reminderAt != routineStart(task.text, day)) {
+          return task.copyWith(text: text);
+        }
+        return task.copyWith(
+            text: text,
+            reminderAt: start,
+            clearReminder: start == null || !start.isAfter(DateTime.now()),
+            reminderDone: false);
+      }).toList();
+      if (changed) await updateNote(board.copyWith(checklist: tasks));
     }
     await _materializePlanItemsForToday();
   }
@@ -582,6 +614,12 @@ class NoterrController extends ChangeNotifier {
     return now.hour < 4 ? today : today.add(const Duration(days: 1));
   }
 
+  List<String> routineFor(DateTime day) {
+    final plan = planById(routineId);
+    if (plan == null || !plan.isActive) return [];
+    return plan.itemsFor(day).map((i) => i.textOn(day)).toList()..sort();
+  }
+
   /// The daily board for [planningTargetDay], if it exists yet.
   Note? get plannedDayNote => _dailyBoardFor(planningTargetDay);
 
@@ -717,7 +755,11 @@ class NoterrController extends ChangeNotifier {
     var changed = false;
     for (final occurrence in occurrences) {
       final id = occurrence.id;
-      final text = occurrence.item.text.trim();
+      final text = occurrence.item.textOn(date).trim();
+      final start =
+          occurrence.plan.id == routineId ? routineStart(text, date) : null;
+      final reminder =
+          start != null && start.isAfter(DateTime.now()) ? start : null;
       final carriedIndex = checklist.indexWhere((item) {
         return !item.done &&
             item.planId == occurrence.plan.id &&
@@ -731,12 +773,14 @@ class NoterrController extends ChangeNotifier {
                 !isSamePlanDate(current.scheduledFor!, date))) {
           checklist[carriedIndex] = ChecklistItem(
             id: id,
-            text: current.text,
+            text: occurrence.plan.id == routineId ? text : current.text,
             done: current.done,
             isFocus: current.isFocus,
             carriedFrom: current.carriedFrom,
-            reminderAt: current.reminderAt,
-            reminderDone: current.reminderDone,
+            reminderAt:
+                occurrence.plan.id == routineId ? reminder : current.reminderAt,
+            reminderDone:
+                occurrence.plan.id != routineId && current.reminderDone,
             planId: occurrence.plan.id,
             planItemId: occurrence.item.id,
             scheduledFor: date,
@@ -758,6 +802,7 @@ class NoterrController extends ChangeNotifier {
         ChecklistItem(
           id: id,
           text: text,
+          reminderAt: reminder,
           planId: occurrence.plan.id,
           planItemId: occurrence.item.id,
           scheduledFor: date,
@@ -1004,6 +1049,73 @@ class NoterrController extends ChangeNotifier {
         deletedChecklistItemKeys: deletedKeys,
       ),
     );
+  }
+
+  Note? get _assistantMemory => _notes
+      .where((note) =>
+          !note.isDeleted &&
+          note.boardName == 'System' &&
+          note.tags.contains('assistant-memory'))
+      .firstOrNull;
+
+  Map<String, dynamic> get assistantMemory {
+    final note = _assistantMemory;
+    if (note == null) return {};
+    return jsonDecode(note.body) as Map<String, dynamic>;
+  }
+
+  Future<void> rememberPlanning(Map<String, dynamic> changes) async {
+    if (!isUnlocked) return;
+    final note = _assistantMemory ??
+        Note.blank(_deviceId, type: NoteType.note).copyWith(
+            boardName: 'System',
+            title: 'Planning memory',
+            tags: ['assistant-memory'],
+            isArchived: true,
+            isPinned: false,
+            popOnDesktop: false,
+            showOnMobileWidget: false);
+    await updateNote(
+        note.copyWith(body: jsonEncode({...assistantMemory, ...changes})));
+  }
+
+  static List<ChecklistItem> previousTasks(Note board, DateTime cutoff) {
+    if (board.isDeleted ||
+        !board.supportsChecklist ||
+        (board.boardName != 'Today' && board.boardName != 'History')) return [];
+    if (board.dayKey.isBefore(cutoff)) return board.checklist;
+    if (board.dayKey.isAfter(cutoff)) return [];
+    return board.checklist
+        .where((item) =>
+            item.carriedFrom?.toLocal().isBefore(cutoff) == true ||
+            item.scheduledFor?.isBefore(cutoff) == true)
+        .toList();
+  }
+
+  int previousTaskCount(DateTime cutoff) => _notes.fold(
+      0, (count, note) => count + previousTasks(note, cutoff).length);
+
+  Future<void> clearPreviousTasks(DateTime cutoff) async {
+    if (!isUnlocked || cutoff.isAfter(dateOnly(DateTime.now()))) return;
+    for (final note in _notes.toList()) {
+      final removed = previousTasks(note, cutoff);
+      if (removed.isEmpty) continue;
+      final ids = removed.map((item) => item.id).toSet();
+      final remaining =
+          note.checklist.where((item) => !ids.contains(item.id)).toList();
+      final keys = _deletedChecklistKeys(note, removed).toSet();
+      for (final item in remaining) {
+        keys.remove('text:${item.text.trim().toLowerCase()}');
+      }
+      _replace(_touch(note.copyWith(
+          checklist: remaining, deletedChecklistItemKeys: keys.toList())));
+      _dirtyNoteIds.add(note.id);
+    }
+    await _saveLocal();
+    await _publishWidget();
+    notifyListeners();
+    await syncNow();
+    if (hasObsidianSync) unawaited(_obsidianSyncAll());
   }
 
   Future<void> clearDoneTodayTasks() async {
@@ -1390,6 +1502,7 @@ class NoterrController extends ChangeNotifier {
 
   bool _isObsidianExportable(Note note) =>
       !_isDailyBoard(note) &&
+      !note.tags.contains('assistant-memory') &&
       note.title != _taskSectionsNoteTitle &&
       note.boardName != 'History' &&
       note.boardName != weeklySummaryBoard;

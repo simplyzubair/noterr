@@ -60,6 +60,20 @@ void main() {
 
   tearDown(() => vault.delete(recursive: true));
 
+  test('rapid edits to a day keep the latest task and external text', () async {
+    final date = DateTime(2026, 12, 23);
+    const path = 'Noterr/2026-12-23.md';
+    await fs.write(path, 'Personal journal');
+    await Future.wait([
+      for (final time in ['09:00', '10:00', '11:00'])
+        obsidian.push(_board(date, [ChecklistItem(text: '$time Walk')]), date),
+    ]);
+    final text = await fs.read(path);
+    expect(text, contains('Personal journal'));
+    expect(text, contains('11:00 Walk'));
+    expect(text, isNot(contains('09:00 Walk')));
+  });
+
   String day(String name) =>
       File('${vault.path}/Noterr/$name.md').readAsStringSync();
 

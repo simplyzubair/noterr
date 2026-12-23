@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'mac_update.dart';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -15,7 +17,8 @@ Future<String> installedVersion() async {
   try {
     return (await PackageInfo.fromPlatform()).version;
   } catch (_) {
-    return const String.fromEnvironment('NOTERR_APP_VERSION', defaultValue: '0.0.0');
+    return const String.fromEnvironment('NOTERR_APP_VERSION',
+        defaultValue: '0.0.0');
   }
 }
 
@@ -28,12 +31,14 @@ class UpdateInfo {
     required this.latestVersion,
     required this.downloadUrl,
     required this.releaseUrl,
+    this.digest,
   });
 
+  final String? digest;
   final String currentVersion;
   final String latestVersion;
-  final String downloadUrl;   // direct asset URL
-  final String releaseUrl;    // GitHub release page
+  final String downloadUrl; // direct asset URL
+  final String releaseUrl; // GitHub release page
 
   bool get isNewerThan {
     try {
@@ -86,18 +91,15 @@ class UpdateService {
 
   static const _installer = MethodChannel('noterr/updater');
 
-  static const _apiUrl =
-      'https://api.github.com/repos/$_repo/releases/latest';
+  static const _apiUrl = 'https://api.github.com/repos/$_repo/releases/latest';
 
   /// Check for a newer version.  Returns null if up to date or on error.
   static Future<UpdateInfo?> checkForUpdate() async {
     try {
-      final response = await http
-          .get(
-            Uri.parse(_apiUrl),
-            headers: const {'Accept': 'application/vnd.github+json'},
-          )
-          .timeout(const Duration(seconds: 10));
+      final response = await http.get(
+        Uri.parse(_apiUrl),
+        headers: const {'Accept': 'application/vnd.github+json'},
+      ).timeout(const Duration(seconds: 10));
 
       if (response.statusCode != 200) return null;
       final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -114,15 +116,36 @@ class UpdateService {
       final downloadUrl = _bestAssetUrl(assets) ?? releaseUrl;
 
       final info = UpdateInfo(
+        digest: assets
+            .where((asset) => asset['browser_download_url'] == downloadUrl)
+            .firstOrNull?['digest'] as String?,
         currentVersion: await installedVersion(),
         latestVersion: tag,
         downloadUrl: downloadUrl,
         releaseUrl: releaseUrl,
       );
 
-      return info.isNewerThan ? info : null;
+      if (!info.isNewerThan) return null;
+      const localBuildTime = String.fromEnvironment('NOTERR_LOCAL_BUILD_UTC');
+      if (localBuildTime.isNotEmpty) {
+        final published =
+            DateTime.tryParse(data['published_at'] as String? ?? '');
+        if (published == null ||
+            !published.isAfter(DateTime.parse(localBuildTime))) return null;
+      }
+      if (Platform.isMacOS) unawaited(_prefetch(info));
+      return info;
     } catch (_) {
       return null;
+    }
+  }
+
+  static Future<void> _prefetch(UpdateInfo info) async {
+    try {
+      await MacUpdate.prepare(
+          info.latestVersion, info.downloadUrl, info.digest);
+    } catch (_) {
+      // Retry on click when the device is online.
     }
   }
 
@@ -170,13 +193,20 @@ class UpdateService {
   /// (Android never lets an app outside the Play Store update with no tap).
   static Future<UpdateOutcome> downloadAndInstallUpdate(UpdateInfo info) async {
     try {
+      if (Platform.isMacOS) {
+        final image = await MacUpdate.prepare(
+            info.latestVersion, info.downloadUrl, info.digest);
+        await MacUpdate.install(image, info.digest!, info.latestVersion);
+        return UpdateOutcome.installing;
+      }
       final response = await http.get(Uri.parse(info.downloadUrl));
       if (response.statusCode != 200) return await _openInBrowser(info);
 
       final tempDir = await getTemporaryDirectory();
 
       if (Platform.isWindows) {
-        final filePath = '${tempDir.path}\\noterr_update_${info.latestVersion}.exe';
+        final filePath =
+            '${tempDir.path}\\noterr_update_${info.latestVersion}.exe';
         final file = File(filePath);
         await file.writeAsBytes(response.bodyBytes);
         // No exit(0) here: ending the app from Dart while the sticky windows
@@ -214,11 +244,11 @@ class UpdateService {
   static Future<UpdateOutcome> _openInBrowser(UpdateInfo info) async {
     try {
       await launchUrl(
-        Uri.parse(info.releaseUrl.isNotEmpty ? info.releaseUrl : info.downloadUrl),
+        Uri.parse(
+            info.releaseUrl.isNotEmpty ? info.releaseUrl : info.downloadUrl),
         mode: LaunchMode.externalApplication,
       );
     } catch (_) {}
     return UpdateOutcome.openedInBrowser;
   }
-
 }

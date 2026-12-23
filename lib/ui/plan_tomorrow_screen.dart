@@ -94,11 +94,14 @@ class _PlanTomorrowScreenState extends State<PlanTomorrowScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final gutter = ((width - 760) / 2).clamp(width < 500 ? 18.0 : 32.0, double.infinity);
     final target = widget.controller.planningTargetDay;
     final dayLabel = DateFormat('EEEE d MMM').format(target);
     return AnimatedBuilder(
       animation: widget.controller,
       builder: (context, _) {
+        final routine = widget.controller.routineFor(target);
         final today = widget.controller.todayTodoNote;
         final todayItems = today?.checklist
                 .where((i) => i.text.trim().isNotEmpty)
@@ -109,7 +112,7 @@ class _PlanTomorrowScreenState extends State<PlanTomorrowScreen> {
         return Scaffold(
           appBar: AppBar(title: Text('Plan $dayLabel')),
           body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+            padding: EdgeInsets.fromLTRB(gutter, 24, gutter, 104),
             children: [
               if (!isForToday) ...[
                 Text(
@@ -148,6 +151,13 @@ class _PlanTomorrowScreenState extends State<PlanTomorrowScreen> {
                     ?.copyWith(fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 8),
+              for (final block in routine)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.schedule),
+                  title: Text(block),
+                ),
+              const SizedBox(height: 10),
               TextField(
                 controller: _input,
                 focusNode: _focus,
@@ -171,7 +181,7 @@ class _PlanTomorrowScreenState extends State<PlanTomorrowScreen> {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Text(
-                    'No tasks yet.',
+                    routine.isEmpty ? 'No tasks yet.' : 'No extra tasks.',
                     style: theme.textTheme.bodyMedium
                         ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                   ),
