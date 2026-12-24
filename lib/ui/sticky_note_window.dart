@@ -231,13 +231,7 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
   }
 
   Future<void> _toggleChecklistItem(ChecklistItem item) async {
-    await _save(
-      checklist: _note.checklist
-          .map((current) => current.id == item.id
-              ? current.copyWith(done: !current.done)
-              : current)
-          .toList(),
-    );
+    await _save(checklist: withToggled(_note.checklist, item.id));
   }
 
   Future<void> _addChecklistItem() async {
@@ -252,7 +246,9 @@ class _StickyNoteWindowState extends State<StickyNoteWindow>
   }
 
   Future<void> _addChecklistItemAfter(ChecklistItem item) async {
-    final next = ChecklistItem(text: 'New task', sectionId: item.sectionId);
+    // After a step comes another step of the same to-do.
+    final next = ChecklistItem(
+        text: 'New task', sectionId: item.sectionId, parentId: item.parentId);
     _pendingChecklistFocusId = next.id;
     final items = [..._note.checklist];
     final index = items.indexWhere((current) => current.id == item.id);

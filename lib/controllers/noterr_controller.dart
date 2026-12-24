@@ -793,6 +793,7 @@ class NoterrController extends ChangeNotifier {
             planItemId: occurrence.item.id,
             scheduledFor: date,
           );
+          _moveSteps(checklist, current.id, id);
           existingIds
             ..remove(current.id)
             ..add(id);
@@ -894,15 +895,7 @@ class NoterrController extends ChangeNotifier {
   Future<void> toggleTodayTask(ChecklistItem item) async {
     final note = await ensureTodayTodoNote();
     await updateNote(
-      note.copyWith(
-        checklist: note.checklist
-            .map(
-              (current) => current.id == item.id
-                  ? current.copyWith(done: !current.done)
-                  : current,
-            )
-            .toList(),
-      ),
+      note.copyWith(checklist: withToggled(note.checklist, item.id)),
     );
   }
 
@@ -935,7 +928,12 @@ class NoterrController extends ChangeNotifier {
     Note note,
     ChecklistItem item,
   ) async {
-    final next = ChecklistItem(text: '');
+    // After a step comes another step of the same to-do.
+    final next = ChecklistItem(
+      text: '',
+      parentId: item.parentId,
+      sectionId: item.parentId == null ? null : item.sectionId,
+    );
     final items = [...note.checklist];
     final index = items.indexWhere((current) => current.id == item.id);
     if (index == -1) {
@@ -1036,16 +1034,17 @@ class NoterrController extends ChangeNotifier {
 
   Future<void> toggleChecklistItem(Note note, ChecklistItem item) {
     return updateNote(
-      note.copyWith(
-        checklist: note.checklist
-            .map(
-              (current) => current.id == item.id
-                  ? current.copyWith(done: !current.done)
-                  : current,
-            )
-            .toList(),
-      ),
+      note.copyWith(checklist: withToggled(note.checklist, item.id)),
     );
+  }
+
+  /// Points the steps of the to-do [from] at the to-do [to] instead.
+  static void _moveSteps(List<ChecklistItem> items, String from, String to) {
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].parentId == from && items[i].id != to) {
+        items[i] = items[i].copyWith(parentId: to);
+      }
+    }
   }
 
   Future<void> removeChecklistItem(Note note, ChecklistItem item) {
@@ -1276,17 +1275,46 @@ class NoterrController extends ChangeNotifier {
               index,
               c.priority);
         case TodoAction.done:
-          put(day, item.copyWith(done: true), index, null);
+          lists[day] = withDone(lists[day]!, item.id, true);
         case TodoAction.undone:
-          put(day, item.copyWith(done: false), index, null);
+          lists[day] = withDone(lists[day]!, item.id, false);
         case TodoAction.remove:
           drop(day, item);
         case TodoAction.move:
           final to = dateOnly(c.day!);
+          // Its steps go with it, ticked or not.
+          final steps =
+              stepsByParent(lists[day]!)[item.id] ?? const <ChecklistItem>[];
+          final moved =
+              ChecklistItem(text: item.text, sectionId: item.sectionId);
           drop(day, item);
-          put(to, ChecklistItem(text: item.text, sectionId: item.sectionId),
-              null, null);
+          put(to, moved, null, null);
+          for (final step in steps) {
+            drop(day, step);
+            put(
+                to,
+                ChecklistItem(
+                    text: step.text,
+                    done: step.done,
+                    sectionId: step.sectionId,
+                    parentId: moved.id),
+                null,
+                null);
+          }
           touched.add(to);
+        case TodoAction.steps:
+          // Ticked elsewhere in the meantime: new open steps would not fit.
+          if (item.done) continue;
+          final list = lists[day]!;
+          var at = index;
+          for (var i = 0; i < list.length; i++) {
+            if (list[i].parentId == item.id && i > at) at = i;
+          }
+          list.insertAll(at + 1, [
+            for (final text in c.steps)
+              ChecklistItem(
+                  text: text, parentId: item.id, sectionId: item.sectionId),
+          ]);
         case TodoAction.add:
           break;
       }
@@ -1360,6 +1388,7 @@ class NoterrController extends ChangeNotifier {
         isFocus: task.isFocus,
         carriedFrom: task.carriedFrom,
       );
+      _moveSteps(items, task.id, block.id);
       replaced.add(task);
     });
     if (replaced.isEmpty) return;
@@ -2375,26 +2404,10 @@ class NoterrController extends ChangeNotifier {
 
     if (carryTasks.isNotEmpty || carryBodies.isNotEmpty) {
       final today = todayTodoNote ?? _newTodayBoard(now);
-      final existingTexts =
-          today.checklist.map((item) => item.text.trim().toLowerCase()).toSet();
       final mergedBody = _mergeBodyParts([today.body, ...carryBodies]);
       final mergedTasks = [
         ...today.checklist,
-        ...carryTasks
-            .where(
-              (item) => !existingTexts.contains(item.text.trim().toLowerCase()),
-            )
-            .map(
-              (item) => ChecklistItem(
-                text: item.text,
-                carriedFrom: item.carriedFrom ?? now,
-                reminderAt: item.reminderAt,
-                isFocus: item.isFocus,
-                planId: item.planId,
-                planItemId: item.planItemId,
-                scheduledFor: item.scheduledFor,
-              ),
-            ),
+        ...carriedCopies(today.checklist, carryTasks, now),
       ];
       await _persistAndPush(
         _touch(
@@ -2410,6 +2423,51 @@ class NoterrController extends ChangeNotifier {
     await _mergeDuplicateTodayBoards(now);
     await _dropCarriedTasksDoneAtSource();
     await _deleteHistoryOlderThan365Days();
+  }
+
+  /// The copies of [carried] tasks that go onto [today]'s list: each with a
+  /// new id, and none whose text is on the list already. A step keeps
+  /// pointing at its to-do, by that to-do's id on today's list. A step whose
+  /// to-do stayed behind (it was done) becomes a normal to-do.
+  @visibleForTesting
+  static List<ChecklistItem> carriedCopies(
+    List<ChecklistItem> today,
+    List<ChecklistItem> carried,
+    DateTime now,
+  ) {
+    final idByText = {
+      for (final item in today) item.text.trim().toLowerCase(): item.id,
+    };
+    final newIds = <String, String>{};
+    final copies = <ChecklistItem>[];
+    for (final item in carried) {
+      final existing = idByText[item.text.trim().toLowerCase()];
+      if (existing != null) {
+        newIds[item.id] = existing;
+        continue;
+      }
+      final copy = ChecklistItem(
+        text: item.text,
+        carriedFrom: item.carriedFrom ?? now,
+        reminderAt: item.reminderAt,
+        isFocus: item.isFocus,
+        planId: item.planId,
+        planItemId: item.planItemId,
+        scheduledFor: item.scheduledFor,
+        parentId: item.parentId,
+      );
+      newIds[item.id] = copy.id;
+      copies.add(copy);
+    }
+    return [
+      for (final copy in copies)
+        if (copy.parentId == null)
+          copy
+        else if (newIds[copy.parentId] case final id?)
+          copy.copyWith(parentId: id)
+        else
+          copy.copyWith(clearParentId: true),
+    ];
   }
 
   /// A device can roll the day over before a late tick from another device

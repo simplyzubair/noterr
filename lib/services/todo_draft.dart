@@ -1,6 +1,6 @@
 import '../models/plan.dart';
 
-enum TodoAction { add, edit, done, undone, remove, move }
+enum TodoAction { add, edit, done, undone, remove, move, steps }
 
 /// A to-do as the assistant saw it.
 class TodoRef {
@@ -10,6 +10,7 @@ class TodoRef {
     required this.day,
     this.done = false,
     this.blockId,
+    this.parentId,
   });
 
   final String id;
@@ -21,6 +22,9 @@ class TodoRef {
 
   /// Set when it is one of that day's timed routine blocks: the plan item id.
   final String? blockId;
+
+  /// Set on a step: the id of the to-do it belongs to.
+  final String? parentId;
 }
 
 class TodoChange {
@@ -34,6 +38,7 @@ class TodoChange {
     this.priority,
     this.section,
     this.clearSection = false,
+    this.steps = const [],
   });
 
   final TodoAction action;
@@ -49,6 +54,9 @@ class TodoChange {
   final bool? priority;
   final String? section;
   final bool clearSection;
+
+  /// New steps for the target, in order.
+  final List<String> steps;
 }
 
 /// A checked set of to-do changes. Either all of them make sense or parsing
@@ -103,8 +111,9 @@ class TodoDraft {
         'undone' || 'reopen' || 'uncheck' => TodoAction.undone,
         'remove' || 'delete' => TodoAction.remove,
         'move' => TodoAction.move,
+        'steps' || 'split' || 'break' || 'breakdown' => TodoAction.steps,
         _ => throw const FormatException(
-            'Use add, edit, done, undone, remove or move.'),
+            'Use add, edit, done, undone, remove, move or steps.'),
       };
 
       TodoRef? target;
@@ -135,6 +144,45 @@ class TodoDraft {
               (action == TodoAction.edit && text != null))) {
         throw FormatException(
             '"${target!.text}" is a timed block. Change it with draft_blocks and its index.');
+      }
+
+      final steps = <String>[];
+      if (action == TodoAction.steps) {
+        if (target!.done) {
+          throw FormatException(
+              '"${target.text}" is done. Steps are for open to-dos.');
+        }
+        if (target.parentId != null) {
+          throw FormatException(
+              '"${target.text}" is a step already. Add steps to its to-do instead.');
+        }
+        final rawSteps = entry['steps'];
+        final list = rawSteps is List
+            ? rawSteps
+            : rawSteps is String
+                ? rawSteps.split('\n')
+                : const [];
+        final seenSteps = <String>{};
+        for (final raw in list) {
+          final step = raw
+              .toString()
+              .trim()
+              .replaceFirst(RegExp(r'^(\d+[.)]|[-*•])\s*'), '')
+              .replaceAll(RegExp(r'\s+'), ' ');
+          if (step.isEmpty) continue;
+          if (step.length > 120) {
+            throw const FormatException('Keep each step under 120 characters.');
+          }
+          // Sync matches to-dos by text: the two would become one.
+          if (step.toLowerCase() == target.text.trim().toLowerCase()) {
+            throw const FormatException(
+                'A step needs other words than its to-do.');
+          }
+          if (seenSteps.add(step.toLowerCase())) steps.add(step);
+        }
+        if (steps.isEmpty || steps.length > 8) {
+          throw const FormatException('Give 1 to 8 steps in a steps list.');
+        }
       }
 
       final DateTime? day = switch (action) {
@@ -207,7 +255,8 @@ class TodoDraft {
           clearReminder: clearReminder,
           priority: priority,
           section: section,
-          clearSection: clearSection));
+          clearSection: clearSection,
+          steps: steps));
       final details = [
         if (reminder != null)
           'reminder ${reminder.hour.toString().padLeft(2, '0')}:${reminder.minute.toString().padLeft(2, '0')}',
@@ -226,8 +275,22 @@ class TodoDraft {
         TodoAction.undone => 'Open again: ${target!.text}',
         TodoAction.remove => 'Remove: ${target!.text}',
         TodoAction.move => 'Move to ${dayName(day!)}: ${target!.text}',
+        TodoAction.steps =>
+          'Steps for ${target!.text}:\n${steps.map((s) => '  • $s').join('\n')}',
       };
       labels.add(details.isEmpty ? label : '$label (${details.join(', ')})');
+    }
+
+    // Steps go with their to-do when it moves, so they can't change apart.
+    final moving = {
+      for (final c in changes)
+        if (c.action == TodoAction.move) c.target!.id,
+    };
+    for (final c in changes) {
+      if (moving.contains(c.target?.parentId)) {
+        throw FormatException(
+            'Steps move with their to-do. Leave out the change to "${c.target!.text}".');
+      }
     }
 
     // The same open to-do twice on one day would merge into one on sync.
@@ -254,6 +317,15 @@ class TodoDraft {
           check(c.day!, c.text!);
         case TodoAction.move:
           check(c.day!, c.target!.text.trim());
+          for (final ref in refs.values) {
+            if (ref.parentId == c.target!.id && !ref.done) {
+              check(c.day!, ref.text.trim());
+            }
+          }
+        case TodoAction.steps:
+          for (final step in c.steps) {
+            check(c.target!.day, step);
+          }
         case TodoAction.edit when c.text != null:
           check(c.target!.day, c.text!);
         default:

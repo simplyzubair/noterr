@@ -51,6 +51,7 @@ class ChecklistItem {
     this.planItemId,
     this.scheduledFor,
     this.sectionId,
+    this.parentId,
   }) : id = id ?? _uuid.v4();
 
   factory ChecklistItem.fromJson(Map<String, dynamic> json) => ChecklistItem(
@@ -74,6 +75,7 @@ class ChecklistItem {
             ? null
             : DateTime.tryParse(json['scheduledFor'] as String),
         sectionId: json['sectionId'] as String?,
+        parentId: json['parentId'] as String?,
       );
 
   final String id;
@@ -92,6 +94,10 @@ class ChecklistItem {
   final DateTime? scheduledFor;
   final String? sectionId;
 
+  /// Set on a step: the id of the to-do it belongs to, on the same list.
+  /// Older versions drop it, and the step then stays as a normal to-do.
+  final String? parentId;
+
   bool get isFromPlan => planId != null && planItemId != null;
 
   ChecklistItem copyWith({
@@ -109,6 +115,8 @@ class ChecklistItem {
     DateTime? scheduledFor,
     String? sectionId,
     bool clearSectionId = false,
+    String? parentId,
+    bool clearParentId = false,
   }) =>
       ChecklistItem(
         id: id,
@@ -126,6 +134,7 @@ class ChecklistItem {
         planItemId: planItemId ?? this.planItemId,
         scheduledFor: scheduledFor ?? this.scheduledFor,
         sectionId: clearSectionId ? null : sectionId ?? this.sectionId,
+        parentId: clearParentId ? null : parentId ?? this.parentId,
       );
 
   Map<String, dynamic> toJson() => {
@@ -141,7 +150,68 @@ class ChecklistItem {
         'planItemId': planItemId,
         'scheduledFor': scheduledFor?.toIso8601String(),
         'sectionId': sectionId,
+        // Only on steps, so every other to-do is saved exactly as before.
+        if (parentId != null) 'parentId': parentId,
       };
+}
+
+/// Steps by the id of their to-do. A step points at another to-do on the
+/// same list that is not a step itself. Anything else stands on its own, so
+/// a lost or odd link never hides a task.
+Map<String, List<ChecklistItem>> stepsByParent(Iterable<ChecklistItem> items) {
+  final byId = {for (final item in items) item.id: item};
+  final steps = <String, List<ChecklistItem>>{};
+  for (final item in items) {
+    final parent = byId[item.parentId];
+    if (parent == null ||
+        parent.id == item.id ||
+        byId.containsKey(parent.parentId)) {
+      continue;
+    }
+    steps.putIfAbsent(parent.id, () => []).add(item);
+  }
+  return steps;
+}
+
+/// [items] with the to-do [id] ticked ([done]) or opened again. Ticking a
+/// to-do ticks its open steps, ticking its last open step ticks the to-do,
+/// and opening a step opens its to-do again.
+List<ChecklistItem> withDone(List<ChecklistItem> items, String id, bool done) {
+  final list = [...items];
+  final index = list.indexWhere((item) => item.id == id);
+  if (index == -1) return list;
+  void set(int at, bool value) {
+    if (list[at].done != value) list[at] = list[at].copyWith(done: value);
+  }
+
+  set(index, done);
+  final steps = stepsByParent(list);
+  final own = steps[id];
+  if (own != null) {
+    if (done) {
+      for (final step in own) {
+        set(list.indexWhere((item) => item.id == step.id), true);
+      }
+    }
+    return list;
+  }
+  final parentId = list[index].parentId;
+  final siblings = steps[parentId];
+  if (siblings == null || !siblings.any((step) => step.id == id)) return list;
+  final parent = list.indexWhere((item) => item.id == parentId);
+  if (!done) {
+    set(parent, false);
+  } else if (siblings.every((step) => step.done || step.text.trim().isEmpty)) {
+    set(parent, true);
+  }
+  return list;
+}
+
+/// [items] with the to-do [id] ticked if it was open, or opened if it was
+/// ticked, following the rules of [withDone].
+List<ChecklistItem> withToggled(List<ChecklistItem> items, String id) {
+  final current = items.where((item) => item.id == id).firstOrNull;
+  return current == null ? [...items] : withDone(items, id, !current.done);
 }
 
 class NoteReminder {

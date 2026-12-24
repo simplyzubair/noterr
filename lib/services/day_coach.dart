@@ -251,7 +251,28 @@ List<CheckIn> checkIns({
   final timed = open.any((i) =>
       blockMinutes(i.text) != null &&
       (i.scheduledFor == null || isSamePlanDate(i.scheduledFor!, today)));
-  if (now.hour >= 5 && now.hour < 14 && open.length >= 2 && !timed) {
+  // Tasks left from an earlier day that have no time today yet.
+  final left = [
+    for (final task in open)
+      if (task.carriedFrom != null &&
+          (task.scheduledFor == null ||
+              !isSamePlanDate(task.scheduledFor!, today)))
+        task,
+  ];
+  final morning = now.hour >= 5 && now.hour < 14;
+  if (morning && left.isNotEmpty) {
+    final yesterday = DateTime(today.year, today.month, today.day - 1);
+    final fromYesterday = left
+        .every((t) => isSamePlanDate(t.carriedFrom!.toLocal(), yesterday));
+    final one = left.length == 1;
+    result.add(CheckIn(
+        CheckInKind.planDay,
+        'plan:$day',
+        '${left.length} ${one ? 'task' : 'tasks'} left from '
+            '${fromYesterday ? 'yesterday' : 'earlier days'}. '
+            'Plan ${one ? 'it' : 'them'} into today?',
+        leftoverPrompt));
+  } else if (morning && open.length >= 2 && !timed) {
     result.add(CheckIn(CheckInKind.planDay, 'plan:$day',
         '${open.length} tasks today and no times yet.', planDayPrompt));
   }
@@ -259,7 +280,15 @@ List<CheckIn> checkIns({
 }
 
 const planDayPrompt =
-    'Plan the rest of my day. Put my open tasks into realistic timed blocks around my calendar, the most important first, with breaks. Say what should wait.';
+    'Plan the rest of my day so I can really do it. Most important first, with breaks. Break big tasks into small steps. Say what can wait.';
+
+const leftoverPrompt =
+    'Plan my day. Start with the tasks left from before. Make it doable, with breaks. Break big tasks into small steps. Say what can wait.';
+
+/// Questions about one to-do, from its Ask AI menu or the chat about it.
+const explainPrompt = 'Explain this to-do in a few short, easy bullets.';
+const stepsPrompt = 'Break this to-do into small, easy steps.';
+const firstStepPrompt = 'What is the very first small step for this?';
 
 /// The facts a weekly review is written from.
 Map<String, dynamic> reviewFacts({

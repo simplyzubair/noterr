@@ -835,7 +835,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           ..checkIn = checkIn.prompt
           ..sendNow = checkIn.kind == CheckInKind.planDay;
         unawaited(_closeCheckIn(checkIn));
-        _openAssistant();
+        _openAssistant(topic: checkIn.task?.id);
       },
       onReview: _openProgress,
       onClose: () => unawaited(_closeCheckIn(checkIn)),
@@ -849,13 +849,24 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     await widget.controller.lock();
   }
 
-  void _openAssistant() {
+  /// Opens the Assistant, about the to-do [topic] or about the whole day.
+  void _openAssistant({String? topic}) {
+    _assistantSession.topic = topic;
     Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => AssistantScreen(
               controller: widget.controller, session: _assistantSession),
         ));
+  }
+
+  /// Explain, break down or chat about one of today's to-dos. With no
+  /// [prompt] the user types the question.
+  void _askAbout(ChecklistItem item, String? prompt) {
+    _assistantSession
+      ..checkIn = prompt
+      ..sendNow = prompt != null;
+    _openAssistant(topic: item.id);
   }
 
   Rect? _normalBounds;
@@ -1286,7 +1297,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       child: FocusBar(_assistantSession.focus,
                           controller: widget.controller, onBlocked: (prompt) {
                         _assistantSession.checkIn = prompt;
-                        _openAssistant();
+                        _openAssistant(topic: _assistantSession.focus.task?.id);
                       })),
                 ),
                 ConstrainedBox(
@@ -1310,6 +1321,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           note: dailyBoard,
                           showTitle: false,
                           focus: _assistantSession.focus,
+                          onAsk: _askAbout,
                         ),
                 ),
               ],
@@ -1379,12 +1391,16 @@ class _ItemEditor extends StatefulWidget {
     required this.note,
     this.showTitle = true,
     this.focus,
+    this.onAsk,
   });
 
   final NoterrController controller;
   final Note note;
   final bool showTitle;
   final FocusSession? focus;
+
+  /// Asks the Assistant about a to-do; null where it can't change the list.
+  final void Function(ChecklistItem item, String? prompt)? onAsk;
 
   @override
   State<_ItemEditor> createState() => _ItemEditorState();
@@ -1469,35 +1485,15 @@ class _ItemEditorState extends State<_ItemEditor> {
     return node;
   }
 
-  List<Widget> _sectionedTaskRows(Note note) {
-    final sections = widget.controller.taskSections;
-    final rows = <Widget>[];
-    final assigned = <String>{};
-    for (final section in sections) {
-      final items = note.checklist
-          .where(
-            (item) =>
-                !assigned.contains(item.id) &&
-                item.sectionId?.toLowerCase() == section.toLowerCase(),
-          )
-          .toList();
-      if (items.isEmpty) continue;
-      assigned.addAll(items.map((item) => item.id));
-      rows.add(_sectionHeader(section, first: rows.isEmpty));
-      rows.addAll(items.map(_taskRow));
-    }
-    final remaining =
-        note.checklist.where((item) => !assigned.contains(item.id)).toList();
-    if (remaining.isNotEmpty) {
-      if (sections.isNotEmpty) {
-        rows.add(
-          _sectionHeader('Unsectioned', first: rows.isEmpty),
-        );
-      }
-      rows.addAll(remaining.map(_taskRow));
-    }
-    return rows;
-  }
+  List<Widget> _sectionedTaskRows(Note note) => [
+        for (final (i, row) in taskListRows(
+                note.checklist, widget.controller.taskSections)
+            .indexed)
+          if (row.item case final item?)
+            _taskRow(item, steps: row.steps, isStep: row.isStep)
+          else
+            _sectionHeader(row.section!, first: i == 0),
+      ];
 
   Widget _sectionHeader(String name, {required bool first}) {
     final scheme = Theme.of(context).colorScheme;
@@ -1518,9 +1514,21 @@ class _ItemEditorState extends State<_ItemEditor> {
     );
   }
 
-  Widget _taskRow(ChecklistItem item) => _ChecklistRow(
+  Widget _taskRow(
+    ChecklistItem item, {
+    List<ChecklistItem> steps = const [],
+    bool isStep = false,
+  }) =>
+      _ChecklistRow(
         key: ValueKey(item.id),
         item: item,
+        isStep: isStep,
+        stepCount: steps.where((s) => s.text.trim().isNotEmpty).length,
+        stepsDone:
+            steps.where((s) => s.done && s.text.trim().isNotEmpty).length,
+        onAsk: widget.onAsk == null || item.text.trim().isEmpty
+            ? null
+            : (prompt) => widget.onAsk!(item, prompt),
         taskSections: widget.controller.taskSections,
         planTitle: widget.controller.planById(item.planId)?.title,
         focusNode: _focusNodeFor(item),
@@ -1892,6 +1900,64 @@ class _TemplateTile extends StatelessWidget {
   }
 }
 
+/// One row of a to-do list: a section name, or a to-do.
+@visibleForTesting
+class TaskListRow {
+  const TaskListRow.section(String this.section)
+      : item = null,
+        steps = const [],
+        isStep = false;
+  const TaskListRow.item(ChecklistItem this.item,
+      {this.steps = const [], this.isStep = false})
+      : section = null;
+
+  final String? section;
+  final ChecklistItem? item;
+
+  /// A to-do's steps, which follow it as rows of their own.
+  final List<ChecklistItem> steps;
+  final bool isStep;
+}
+
+/// The rows of a list: each section with its to-dos, then the ones in no
+/// section. Steps come right after their to-do, whatever their own section.
+@visibleForTesting
+List<TaskListRow> taskListRows(
+    List<ChecklistItem> items, List<String> sections) {
+  final steps = stepsByParent(items);
+  final stepIds = {
+    for (final list in steps.values)
+      for (final step in list) step.id,
+  };
+  final top = items.where((item) => !stepIds.contains(item.id)).toList();
+  Iterable<TaskListRow> rowsFor(ChecklistItem item) => [
+        TaskListRow.item(item, steps: steps[item.id] ?? const []),
+        for (final step in steps[item.id] ?? const <ChecklistItem>[])
+          TaskListRow.item(step, isStep: true),
+      ];
+  final rows = <TaskListRow>[];
+  final assigned = <String>{};
+  for (final section in sections) {
+    final inSection = top
+        .where(
+          (item) =>
+              !assigned.contains(item.id) &&
+              item.sectionId?.toLowerCase() == section.toLowerCase(),
+        )
+        .toList();
+    if (inSection.isEmpty) continue;
+    assigned.addAll(inSection.map((item) => item.id));
+    rows.add(TaskListRow.section(section));
+    rows.addAll(inSection.expand(rowsFor));
+  }
+  final remaining = top.where((item) => !assigned.contains(item.id)).toList();
+  if (remaining.isNotEmpty) {
+    if (sections.isNotEmpty) rows.add(const TaskListRow.section('Unsectioned'));
+    rows.addAll(remaining.expand(rowsFor));
+  }
+  return rows;
+}
+
 class _ChecklistRow extends StatefulWidget {
   const _ChecklistRow({
     super.key,
@@ -1907,9 +1973,23 @@ class _ChecklistRow extends StatefulWidget {
     required this.onStart,
     required this.onReminder,
     required this.onRemove,
+    this.isStep = false,
+    this.stepCount = 0,
+    this.stepsDone = 0,
+    this.onAsk,
   });
 
   final ChecklistItem item;
+
+  /// Shown under its to-do, a little to the right.
+  final bool isStep;
+
+  /// For a to-do with steps: how many, and how many are done.
+  final int stepCount;
+  final int stepsDone;
+
+  /// Opens the Assistant about this to-do, with a question or none.
+  final ValueChanged<String?>? onAsk;
   final List<String> taskSections;
   final String? planTitle;
   final FocusNode focusNode;
@@ -1955,12 +2035,14 @@ class _ChecklistRowState extends State<_ChecklistRow> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: EdgeInsets.only(bottom: 10, left: widget.isStep ? 32 : 0),
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: widget.item.isFocus
               ? scheme.primaryContainer
-              : scheme.surfaceContainerLow,
+              : widget.isStep
+                  ? scheme.surfaceContainerLowest
+                  : scheme.surfaceContainerLow,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: scheme.outlineVariant.withValues(alpha: 0.5),
@@ -1989,17 +2071,17 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                       textInputAction: TextInputAction.next,
                       onSubmitted: (_) => widget.onEnter(),
                       onChanged: widget.onText,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         filled: false,
                         isDense: true,
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
-                        contentPadding: EdgeInsets.symmetric(
+                        contentPadding: const EdgeInsets.symmetric(
                           horizontal: 6,
                           vertical: 10,
                         ),
-                        hintText: 'Task',
+                        hintText: widget.isStep ? 'Step' : 'Task',
                       ),
                       style: TextStyle(
                         decoration: widget.item.done
@@ -2026,7 +2108,8 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    if (widget.taskSections.isNotEmpty)
+                    // A step stays with its to-do, so it has no section.
+                    if (widget.taskSections.isNotEmpty && !widget.isStep)
                       PopupMenuButton<String?>(
                         tooltip: 'Move task to section',
                         onSelected: (section) => widget.onSection(
@@ -2056,6 +2139,51 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                           label: 'Start',
                           selected: true,
                           onPressed: widget.onStart),
+                    if (widget.onAsk != null)
+                      PopupMenuButton<String>(
+                        tooltip: 'Ask the AI about this task',
+                        onSelected: (choice) => widget.onAsk!(switch (choice) {
+                          'explain' => explainPrompt,
+                          'steps' => stepsPrompt,
+                          _ => null,
+                        }),
+                        itemBuilder: (context) => [
+                          const PopupMenuItem(
+                            value: 'explain',
+                            child: ListTile(
+                              dense: true,
+                              leading: Icon(Icons.lightbulb_outline_rounded),
+                              title: Text('Explain it'),
+                            ),
+                          ),
+                          if (!widget.isStep && !widget.item.done)
+                            const PopupMenuItem(
+                              value: 'steps',
+                              child: ListTile(
+                                dense: true,
+                                leading:
+                                    Icon(Icons.format_list_numbered_rounded),
+                                title: Text('Break into steps'),
+                              ),
+                            ),
+                          const PopupMenuItem(
+                            value: 'chat',
+                            child: ListTile(
+                              dense: true,
+                              leading: Icon(Icons.chat_bubble_outline_rounded),
+                              title: Text('Chat about it'),
+                            ),
+                          ),
+                        ],
+                        child: const _TinyTaskAction(
+                          icon: Icons.auto_awesome_outlined,
+                          label: 'Ask AI',
+                          selected: false,
+                        ),
+                      ),
+                    if (widget.stepCount > 0)
+                      _TaskMetaText(
+                          '${widget.stepsDone} of ${widget.stepCount} steps done'),
                     if (widget.planTitle != null)
                       _PlanTaskMeta(widget.planTitle!),
                     _TinyTaskAction(

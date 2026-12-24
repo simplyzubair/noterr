@@ -40,6 +40,9 @@ class AssistantSession {
 
   /// Send [checkIn] straight away: the user tapped a button that says so.
   bool sendNow = false;
+
+  /// The id of the to-do the user is asking about, shown as a chip.
+  String? topic;
 }
 
 class AssistantScreen extends StatefulWidget {
@@ -73,6 +76,12 @@ class _AssistantScreenState extends State<AssistantScreen> {
   @override
   void initState() {
     super.initState();
+    // "Chat about it": the to-do is set and the user types the question.
+    if (session.topic != null && session.checkIn == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) inputFocus.requestFocus();
+      });
+    }
     if (session.checkIn != null) {
       input.text = session.checkIn!;
       session.checkIn = null;
@@ -310,6 +319,10 @@ class _AssistantScreenState extends State<AssistantScreen> {
       }
     }
     final today = dateOnly(now);
+    final next = DateTime(today.year, today.month, today.day + 1);
+    final parents = {..._parentsOf(tasks), ..._parentsOf(tomorrow)};
+    final all = [...tasks, ...tomorrow];
+    final topic = all.indexWhere((task) => task.id == session.topic);
     return PlanningContext(
       facts: _facts,
       rules: _rules,
@@ -325,24 +338,43 @@ class _AssistantScreenState extends State<AssistantScreen> {
       },
       sections: widget.controller.taskSections,
       todos: {
-        for (final (i, task) in [...tasks, ...tomorrow].indexed)
-          i: _todoRef(
-              task,
-              i < tasks.length
-                  ? today
-                  : DateTime(today.year, today.month, today.day + 1)),
+        for (final (i, task) in all.indexed)
+          i: _todoRef(task, i < tasks.length ? today : next, parents[task.id]),
       },
+      topic: topic == -1 ? null : topic,
     );
   }
 
-  TodoRef _todoRef(ChecklistItem task, DateTime day) => TodoRef(
+  /// Step id to the id of its to-do, for one day's list.
+  static Map<String, String> _parentsOf(List<ChecklistItem> items) => {
+        for (final entry in stepsByParent(items).entries)
+          for (final step in entry.value) step.id: entry.key,
+      };
+
+  TodoRef _todoRef(ChecklistItem task, DateTime day, String? parentId) =>
+      TodoRef(
         id: task.id,
         text: task.text.trim(),
         day: day,
         done: task.done,
         blockId:
             NoterrController.hasTimeOn(task, day) ? task.planItemId : null,
+        parentId: parentId,
       );
+
+  /// The to-do the user is asking about, while it is on today's or
+  /// tomorrow's list.
+  ChecklistItem? get _topicTask {
+    final id = session.topic;
+    if (id == null) return null;
+    final now = DateTime.now();
+    return [
+      ...?widget.controller.todayTodoNote?.checklist,
+      ...?widget.controller
+          .boardFor(DateTime(now.year, now.month, now.day + 1))
+          ?.checklist,
+    ].where((task) => task.id == id && task.text.trim().isNotEmpty).firstOrNull;
+  }
 
   static bool get _desktop => const {
         TargetPlatform.macOS,
@@ -481,6 +513,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
           DateTime(2000), DateTime.now().add(const Duration(days: 1))))
         entry.key.toLowerCase(): entry.value ~/ 60,
     };
+    final all = [...todayTasks, ...tomorrowTasks];
+    final position = {for (final (i, task) in all.indexed) task.id: i};
+    final parents = {..._parentsOf(todayTasks), ..._parentsOf(tomorrowTasks)};
+    Map<String, dynamic> details(ChecklistItem task) => {
+          if (task.sectionId != null) 'section': task.sectionId,
+          if (position[parents[task.id]] case final at?) 'stepOf': 'T${at + 1}',
+        };
     final remembered = <String>[];
     final rules = <String>[];
     final forgotten = <String>[];
@@ -521,7 +560,12 @@ class _AssistantScreenState extends State<AssistantScreen> {
                 'task': task.text,
                 'done': task.done,
                 'priority': task.isFocus,
-                if (task.sectionId != null) 'section': task.sectionId,
+                ...details(task),
+                if (task.carriedFrom != null && !task.done) ...{
+                  'leftOver': true,
+                  'daysOpen':
+                      daysOpen(widget.controller.notes, task, DateTime.now()),
+                },
                 if ((spent[taskKey(task.text)] ?? 0) > 0)
                   'minutesSpent': spent[taskKey(task.text)],
               },
@@ -530,7 +574,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
                 'day': dayKey(tomorrow),
                 'task': task.text,
                 'done': task.done,
-                if (task.sectionId != null) 'section': task.sectionId,
+                ...details(task),
               }
           ]);
       if (!mounted) return;
@@ -690,21 +734,24 @@ class _AssistantScreenState extends State<AssistantScreen> {
   Widget _starters(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    const ideas = [
-      (
-        Icons.calendar_today_outlined,
-        'Plan my day with me.'
-      ),
-      (Icons.schedule_rounded, 'Move my walk to 6 pm just for today.'),
-      (
-        Icons.center_focus_strong_rounded,
-        'Add a focus block every weekday morning.'
-      ),
-      (
-        Icons.checklist_rounded,
-        'Clean up my to-dos with me.'
-      ),
-    ];
+    final topic = _topicTask;
+    final ideas = topic != null
+        ? [
+            (Icons.lightbulb_outline_rounded, explainPrompt),
+            if (!topic.done && topic.parentId == null)
+              (Icons.format_list_numbered_rounded, stepsPrompt),
+            (Icons.flag_outlined, firstStepPrompt),
+            (Icons.schedule_rounded, 'How long will this take me?'),
+          ]
+        : const [
+            (Icons.calendar_today_outlined, 'Plan my day with me.'),
+            (Icons.schedule_rounded, 'Move my walk to 6 pm just for today.'),
+            (
+              Icons.center_focus_strong_rounded,
+              'Add a focus block every weekday morning.'
+            ),
+            (Icons.checklist_rounded, 'Clean up my to-dos with me.'),
+          ];
     return LayoutBuilder(
         builder: (context, box) => SingleChildScrollView(
               padding: const EdgeInsets.symmetric(vertical: 20),
@@ -741,7 +788,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
                               size: 29, color: Colors.white)),
                       const SizedBox(height: 18),
                     ],
-                    Text('What changed today?',
+                    Text(topic != null ? 'Ask about this to-do' : 'What changed today?',
                         textAlign: TextAlign.center,
                         style: theme.textTheme.headlineSmall?.copyWith(
                             fontSize: box.maxWidth < 400 ? 21 : 26,
@@ -774,7 +821,10 @@ class _AssistantScreenState extends State<AssistantScreen> {
                                   style: theme.textTheme.bodyMedium),
                               trailing: Icon(Icons.north_west_rounded,
                                   size: 16, color: colors.onSurfaceVariant),
-                              onTap: () => input.text = idea.$2,
+                              // A to-do's questions are complete: send them.
+                              onTap: () => topic != null
+                                  ? ask(idea.$2)
+                                  : input.text = idea.$2,
                             ),
                           ],
                         ])),
@@ -958,6 +1008,32 @@ class _AssistantScreenState extends State<AssistantScreen> {
   }
 
   Widget _shortcuts() {
+    final topic = _topicTask;
+    if (topic != null) {
+      return Wrap(
+        alignment: WrapAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          TextButton.icon(
+            onPressed: () => ask(explainPrompt),
+            icon: const Icon(Icons.lightbulb_outline_rounded, size: 16),
+            label: const Text('Explain'),
+          ),
+          if (!topic.done && topic.parentId == null)
+            TextButton.icon(
+              onPressed: () => ask(stepsPrompt),
+              icon: const Icon(Icons.format_list_numbered_rounded, size: 16),
+              label: const Text('Break into steps'),
+            ),
+          TextButton.icon(
+            onPressed: () => ask(firstStepPrompt),
+            icon: const Icon(Icons.flag_outlined, size: 16),
+            label: const Text('First step'),
+          ),
+        ],
+      );
+    }
     return Wrap(
       alignment: WrapAlignment.center,
       spacing: 12,
@@ -1041,6 +1117,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
                           FocusBar(session.focus, controller: widget.controller,
                               onBlocked: (prompt) {
                             final current = input.text.trim();
+                            setState(() => session.topic = session.focus.task?.id);
                             input.text =
                                 current.isEmpty ? prompt : '$current\n$prompt';
                           }),
@@ -1081,6 +1158,10 @@ class _AssistantScreenState extends State<AssistantScreen> {
                                                 for (final task in tasks)
                                                   ListTile(
                                                       title: Text(task.text),
+                                                      // Ask about this one.
+                                                      onTap: () => setState(() =>
+                                                          session.topic =
+                                                              task.id),
                                                       leading: IconButton(
                                                           tooltip: 'Mark done',
                                                           icon: const Icon(Icons
@@ -1108,6 +1189,33 @@ class _AssistantScreenState extends State<AssistantScreen> {
                                                                       task))),
                                               ]))
                                     ]);
+                              }),
+                          ListenableBuilder(
+                              listenable: widget.controller,
+                              builder: (context, _) {
+                                final task = _topicTask;
+                                if (task == null) return const SizedBox.shrink();
+                                return Padding(
+                                    padding: const EdgeInsets.only(top: 10),
+                                    child: Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: InputChip(
+                                            avatar: const Icon(
+                                                Icons.chat_bubble_outline_rounded,
+                                                size: 16),
+                                            label: ConstrainedBox(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                        maxWidth: 420),
+                                                child: Text(
+                                                    'About: ${task.text.trim()}',
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis)),
+                                            deleteButtonTooltipMessage:
+                                                'Stop asking about this to-do',
+                                            onDeleted: () => setState(
+                                                () => session.topic = null))));
                               }),
                           Expanded(
                               child: messages.isEmpty
