@@ -69,9 +69,11 @@ class WeeklySummary {
       // Merge if a day somehow has more than one board, by task text.
       final items = <String, ChecklistItem>{};
       for (final board in boards.where((b) => _sameDay(b.dayKey, day))) {
+        // Steps belong to their to-do, so they aren't tasks of their own.
+        final steps = stepIdsIn(board.checklist);
         for (final item in board.checklist) {
           final text = item.text.trim();
-          if (text.isEmpty) continue;
+          if (text.isEmpty || steps.contains(item.id)) continue;
           final key = text.toLowerCase();
           final prior = items[key];
           if (prior == null || (item.done && !prior.done)) items[key] = item;

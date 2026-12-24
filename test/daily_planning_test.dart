@@ -131,6 +131,22 @@ void main() {
           ]),
         ];
 
+    test('a to-do with steps counts as one task', () {
+      final taxes = ChecklistItem(text: 'Taxes');
+      final s = WeeklySummary.compute([
+        _board(monday, [
+          taxes,
+          ChecklistItem(text: 'Find the form', done: true, parentId: taxes.id),
+          ChecklistItem(text: 'Send it', parentId: taxes.id),
+          ChecklistItem(text: 'Gym', done: true),
+        ]),
+      ], monday);
+      expect(s.total, 2);
+      expect(s.done, 1);
+      expect(s.pendingTasks, ['Taxes']);
+      expect(s.days.first.total, 2);
+    });
+
     test('counts each task once across carried-over days', () {
       final s = WeeklySummary.compute(week(), monday);
       expect(s.total, 4); // Report, Taxes, Gym, Dentist

@@ -27,6 +27,7 @@ class CheckInCard extends StatelessWidget {
     final colors = theme.colorScheme;
     final askLabel = switch (checkIn.kind) {
       CheckInKind.planDay => 'Plan my day',
+      CheckInKind.wrapUp => 'Plan tomorrow',
       CheckInKind.goal => 'Plan next step',
       CheckInKind.stuck => 'Break it down',
       _ => 'Ask assistant',
@@ -68,6 +69,9 @@ class CheckInCard extends StatelessWidget {
                 if (checkIn.kind == CheckInKind.review)
                   FilledButton.tonal(
                       onPressed: onReview, child: const Text('Open review'))
+                else if (checkIn.task == null)
+                  // The only answer, so it looks like the main button.
+                  FilledButton.tonal(onPressed: onAsk, child: Text(askLabel))
                 else
                   TextButton(onPressed: onAsk, child: Text(askLabel)),
               ]),

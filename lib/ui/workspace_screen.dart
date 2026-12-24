@@ -10,11 +10,14 @@ import 'package:window_manager/window_manager.dart';
 import '../app/app_config.dart';
 import '../app/noterr_app.dart' show noterrNavigatorKey;
 import '../controllers/noterr_controller.dart';
+import '../models/coach.dart';
 import '../models/note.dart';
 import '../models/plan.dart';
 import '../services/daily_quote.dart';
+import '../services/day_fit.dart';
 import '../services/evening_reminder_service.dart';
 import '../services/obsidian_sync_service.dart';
+import '../services/routine_assistant.dart' show AiConnection;
 import '../services/startup_service.dart';
 import '../services/sticky_window_service.dart';
 import '../services/update_service.dart';
@@ -22,7 +25,9 @@ import '../services/vault_fs.dart';
 import 'note_colors.dart';
 import 'plans_screen.dart';
 import 'assistant_screen.dart';
+import 'celebration.dart';
 import 'check_in_card.dart';
+import 'day_fit_bar.dart';
 import 'focus_session.dart';
 import 'progress_screen.dart';
 import '../services/day_coach.dart';
@@ -57,10 +62,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   Timer? _updateTimer;
   AppLifecycleListener? _updateLifecycle;
   DateTime? _lastUpdateCheck;
+  StreamSubscription<int>? _allDone;
 
   @override
   void initState() {
     super.initState();
+    // A small celebration when the last task of today is ticked here.
+    _allDone = widget.controller.allDoneToday.listen((count) {
+      if (mounted) showAllDone(context, count);
+    });
     if (_isDesktop) {
       windowManager.addListener(this);
       trayManager.addListener(this);
@@ -108,6 +118,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       windowManager.removeListener(this);
       trayManager.removeListener(this);
     }
+    unawaited(_allDone?.cancel());
     _assistantSession.focus.dispose();
     _reminderTimer?.cancel();
     _updateTimer?.cancel();
@@ -368,7 +379,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       secondary: const Icon(Icons.power_settings_new),
-                      title: const Text('Start Noterr with Windows'),
+                      // Windows, Mac and Linux all have this.
+                      title: const Text('Start Noterr when you sign in'),
                       subtitle: const Text(
                         'Show the daily sticky after sign in.',
                       ),
@@ -770,6 +782,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       goals: controller.goals,
       time: controller.timeEntries,
       reviewWritten: controller.weeklyReview(isoWeek) != null,
+      tomorrowPlanned: controller
+          .isDayPlanned(DateTime(now.year, now.month, now.day + 1)),
     )
         .where((c) =>
             !closed.contains(c.key) && (c.task == null || c.task!.id != focused))
@@ -830,15 +844,67 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         await _moveBlocks([checkIn.task!], DateTime.now());
         _refreshCheckIns();
       },
-      onAsk: () {
+      onAsk: () async {
+        unawaited(_closeCheckIn(checkIn));
+        final planning = checkIn.kind == CheckInKind.planDay ||
+            checkIn.kind == CheckInKind.wrapUp;
+        // Without an AI, the evening planner still plans tomorrow.
+        if (checkIn.kind == CheckInKind.wrapUp && !_hasAi) {
+          unawaited(EveningReminderService.instance.openPlanner());
+          return;
+        }
+        if (checkIn.kind == CheckInKind.planDay) await _askEnergyIfNeeded();
+        if (!mounted) return;
         _assistantSession
           ..checkIn = checkIn.prompt
-          ..sendNow = checkIn.kind == CheckInKind.planDay;
-        unawaited(_closeCheckIn(checkIn));
+          ..sendNow = planning;
         _openAssistant(topic: checkIn.task?.id);
       },
       onReview: _openProgress,
       onClose: () => unawaited(_closeCheckIn(checkIn)),
+    );
+  }
+
+  bool get _hasAi =>
+      (_assistantSession.connection ??
+          AiConnection.fromJson(
+              widget.controller.assistantMemory['connection'])) !=
+      null;
+
+  /// Asks how the user feels before the day is planned, once a day.
+  Future<void> _askEnergyIfNeeded() async {
+    if (widget.controller.energyToday != null) return;
+    final energy = await askEnergy(context);
+    if (energy != null && mounted) {
+      await widget.controller.setEnergyToday(energy);
+    }
+  }
+
+  /// Asks the assistant to make a day that is too full fit.
+  void _fixDay(DayFit fit) {
+    _assistantSession
+      ..checkIn = tooFullPrompt(formatDuration(fit.over * 60))
+      ..sendNow = true;
+    _openAssistant();
+  }
+
+  /// Whether today's to-dos fit, shown on the Today list.
+  Widget? _dayFitBar(Note board) {
+    final controller = widget.controller;
+    final energy = controller.energyToday;
+    final fit = dayFit(
+      board: board.checklist,
+      now: DateTime.now(),
+      energy: energy,
+      time: controller.timeEntries,
+      events: _assistantSession.calendar.events,
+    );
+    if (fit == null) return null;
+    return DayFitBar(
+      fit: fit,
+      energy: energy,
+      onEnergy: (value) => unawaited(controller.setEnergyToday(value)),
+      onFix: () => _fixDay(fit),
     );
   }
 
@@ -1322,6 +1388,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           showTitle: false,
                           focus: _assistantSession.focus,
                           onAsk: _askAbout,
+                          summary: _dayFitBar(dailyBoard),
                         ),
                 ),
               ],
@@ -1392,12 +1459,18 @@ class _ItemEditor extends StatefulWidget {
     this.showTitle = true,
     this.focus,
     this.onAsk,
+    this.summary,
   });
 
   final NoterrController controller;
   final Note note;
   final bool showTitle;
+
+  /// Set on the Today list: then tasks have a timer and a time guess.
   final FocusSession? focus;
+
+  /// Shown under the progress, such as whether the day fits.
+  final Widget? summary;
 
   /// Asks the Assistant about a to-do; null where it can't change the list.
   final void Function(ChecklistItem item, String? prompt)? onAsk;
@@ -1485,6 +1558,48 @@ class _ItemEditorState extends State<_ItemEditor> {
     return node;
   }
 
+  // Read once per build for the time guesses on the Today list.
+  List<TimeEntry> _entries = const [];
+  Map<String, int> _usual = const {};
+
+  /// What the time button of [item] says, and whether the user or the AI set
+  /// that guess. Null when it has none: a step, a timed block, a note.
+  (String, bool)? _timeChip(ChecklistItem item, bool isStep) {
+    if (widget.focus == null || isStep || item.text.trim().isEmpty) {
+      return null;
+    }
+    final now = DateTime.now();
+    if (blockMinutes(item.text) != null &&
+        NoterrController.hasTimeOn(item, now)) {
+      return null;
+    }
+    final spent = secondsToday(_entries, item, now) ~/ 60;
+    final guess = item.minutes ?? _usual[taskKey(item.text)];
+    String time(int minutes) => formatDuration(minutes * 60);
+    if (item.done) return spent > 0 ? ('Took ${time(spent)}', true) : null;
+    if (guess == null) {
+      return (spent > 0 ? '${time(spent)} so far' : 'Add time', false);
+    }
+    // Short enough to keep a task's buttons on one line on a phone.
+    final spentOf = spent < 60 && guess < 60
+        ? '$spent of $guess min'
+        : '${time(spent)} of ${time(guess)}';
+    return (spent > 0 ? spentOf : time(guess), item.minutes != null);
+  }
+
+  Future<void> _pickTime(ChecklistItem item) async {
+    final minutes = await pickMinutes(
+      context,
+      task: item.text.trim(),
+      current: item.minutes,
+      usual: _usual[taskKey(item.text)],
+      spent: secondsToday(_entries, item, DateTime.now()) ~/ 60,
+    );
+    if (minutes == null || !mounted) return;
+    await widget.controller
+        .setTaskMinutes(widget.note, item, minutes == 0 ? null : minutes);
+  }
+
   List<Widget> _sectionedTaskRows(Note note) => [
         for (final (i, row) in taskListRows(
                 note.checklist, widget.controller.taskSections)
@@ -1518,11 +1633,15 @@ class _ItemEditorState extends State<_ItemEditor> {
     ChecklistItem item, {
     List<ChecklistItem> steps = const [],
     bool isStep = false,
-  }) =>
-      _ChecklistRow(
+  }) {
+    final time = _timeChip(item, isStep);
+    return _ChecklistRow(
         key: ValueKey(item.id),
         item: item,
         isStep: isStep,
+        timeLabel: time?.$1,
+        timeSet: time?.$2 ?? false,
+        onTime: time == null || item.done ? null : () => _pickTime(item),
         stepCount: steps.where((s) => s.text.trim().isNotEmpty).length,
         stepsDone:
             steps.where((s) => s.done && s.text.trim().isNotEmpty).length,
@@ -1554,17 +1673,29 @@ class _ItemEditorState extends State<_ItemEditor> {
         onRemove: () =>
             widget.controller.removeChecklistItem(widget.note, item),
       );
+  }
 
   @override
   Widget build(BuildContext context) {
     final note = widget.note;
+    if (widget.focus != null) {
+      _entries = widget.controller.timeEntries;
+      _usual = usualMinutes(_entries, DateTime.now());
+    }
     final scheme = Theme.of(context).colorScheme;
-    final tasks = note.checklist.where((item) => item.text.trim().isNotEmpty);
+    // Steps show under their to-do, so each to-do counts once.
+    final steps = stepIdsIn(note.checklist);
+    final tasks = note.checklist.where(
+        (item) => item.text.trim().isNotEmpty && !steps.contains(item.id));
     final finished = tasks.where((item) => item.done).length;
     final width = MediaQuery.sizeOf(context).width;
     final compact = width < 540;
     final gutter =
         ((width - 860) / 2).clamp(compact ? 10.0 : 28.0, double.infinity);
+    final paper = noteColor(note.colorHex);
+    // In dark mode the words are light, so a light note colour would hide
+    // them: the card keeps only a hint of it.
+    final darkMode = Theme.of(context).brightness == Brightness.dark;
     return ListView(
       padding:
           EdgeInsets.symmetric(horizontal: gutter, vertical: compact ? 12 : 28),
@@ -1572,7 +1703,10 @@ class _ItemEditorState extends State<_ItemEditor> {
         Material(
           color: note.colorHex == 'FFF4B8' && !widget.showTitle
               ? scheme.surfaceContainerLowest
-              : noteColor(note.colorHex).withValues(alpha: note.opacity),
+              : darkMode && paper.computeLuminance() > 0.5
+                  ? Color.alphaBlend(paper.withValues(alpha: 0.06),
+                      scheme.surfaceContainerLow)
+                  : paper.withValues(alpha: note.opacity),
           shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(18),
               side: BorderSide(
@@ -1642,6 +1776,10 @@ class _ItemEditorState extends State<_ItemEditor> {
                         Text('$finished of ${tasks.length} done',
                             style: Theme.of(context).textTheme.labelMedium),
                       ])),
+                if (widget.summary case final summary?)
+                  Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: summary),
                 if (note.supportsBody)
                   TextField(
                     controller: _body,
@@ -1900,6 +2038,42 @@ class _TemplateTile extends StatelessWidget {
   }
 }
 
+/// Today's list as the main screen shows it, for tests.
+@visibleForTesting
+Widget todayList(NoterrController controller, Note note, FocusSession focus,
+        {Widget? summary}) =>
+    _ItemEditor(
+      controller: controller,
+      note: note,
+      showTitle: false,
+      focus: focus,
+      onAsk: (_, __) {},
+      summary: summary,
+    );
+
+/// The daily review screen, for tests.
+@visibleForTesting
+Widget dailyReview(NoterrController controller) =>
+    _DailyReviewScreen(controller: controller);
+
+/// The Obsidian row of the settings, for tests.
+@visibleForTesting
+Widget obsidianStatusTile(
+        NoterrController controller, VoidCallback onConfigure) =>
+    _ObsidianStatusTile(controller: controller, onConfigure: onConfigure);
+
+/// When a reminder goes off, in words: "Today, 21:30", "Tomorrow, 09:00",
+/// or the date for later days.
+@visibleForTesting
+String reminderLabel(DateTime at, DateTime now) {
+  final time = DateFormat('HH:mm').format(at);
+  if (DateUtils.isSameDay(at, now)) return 'Today, $time';
+  if (DateUtils.isSameDay(at, DateTime(now.year, now.month, now.day + 1))) {
+    return 'Tomorrow, $time';
+  }
+  return '${DateFormat('d MMM').format(at)}, $time';
+}
+
 /// One row of a to-do list: a section name, or a to-do.
 @visibleForTesting
 class TaskListRow {
@@ -1977,9 +2151,21 @@ class _ChecklistRow extends StatefulWidget {
     this.stepCount = 0,
     this.stepsDone = 0,
     this.onAsk,
+    this.timeLabel,
+    this.timeSet = false,
+    this.onTime,
   });
 
   final ChecklistItem item;
+
+  /// The time guess, such as "30 min"; null hides it.
+  final String? timeLabel;
+
+  /// Whether the user or the AI set the guess, not the timer.
+  final bool timeSet;
+
+  /// Changes the guess; null when it can't change (a finished task).
+  final VoidCallback? onTime;
 
   /// Shown under its to-do, a little to the right.
   final bool isStep;
@@ -2034,6 +2220,7 @@ class _ChecklistRowState extends State<_ChecklistRow> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final phone = MediaQuery.sizeOf(context).width < 540;
     return Padding(
       padding: EdgeInsets.only(bottom: 10, left: widget.isStep ? 32 : 0),
       child: DecoratedBox(
@@ -2101,113 +2288,16 @@ class _ChecklistRowState extends State<_ChecklistRow> {
                 ],
               ),
               Padding(
-                // Lines the buttons' text up with the task text above.
-                padding: const EdgeInsets.fromLTRB(34, 4, 8, 2),
+                // Lines the buttons' text up with the task text above. A
+                // phone needs that room to keep the buttons on one line.
+                padding: phone
+                    ? const EdgeInsets.fromLTRB(0, 4, 0, 2)
+                    : const EdgeInsets.fromLTRB(34, 4, 8, 2),
                 child: Wrap(
-                  spacing: 8,
+                  spacing: phone ? 4 : 8,
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    // A step stays with its to-do, so it has no section.
-                    if (widget.taskSections.isNotEmpty && !widget.isStep)
-                      PopupMenuButton<String?>(
-                        tooltip: 'Move task to section',
-                        onSelected: (section) => widget.onSection(
-                          section == '__unsectioned__' ? null : section,
-                        ),
-                        itemBuilder: (context) => [
-                          const PopupMenuItem<String?>(
-                            value: '__unsectioned__',
-                            child: Text('Unsectioned'),
-                          ),
-                          ...widget.taskSections.map(
-                            (s) => PopupMenuItem<String?>(
-                              value: s,
-                              child: Text(s),
-                            ),
-                          ),
-                        ],
-                        child: _TinyTaskAction(
-                          icon: Icons.segment,
-                          label: 'Section',
-                          selected: false,
-                        ),
-                      ),
-                    if (widget.onStart != null)
-                      _TinyTaskAction(
-                          icon: Icons.play_arrow,
-                          label: 'Start',
-                          selected: true,
-                          onPressed: widget.onStart),
-                    if (widget.onAsk != null)
-                      PopupMenuButton<String>(
-                        tooltip: 'Ask the AI about this task',
-                        onSelected: (choice) => widget.onAsk!(switch (choice) {
-                          'explain' => explainPrompt,
-                          'steps' => stepsPrompt,
-                          _ => null,
-                        }),
-                        itemBuilder: (context) => [
-                          const PopupMenuItem(
-                            value: 'explain',
-                            child: ListTile(
-                              dense: true,
-                              leading: Icon(Icons.lightbulb_outline_rounded),
-                              title: Text('Explain it'),
-                            ),
-                          ),
-                          if (!widget.isStep && !widget.item.done)
-                            const PopupMenuItem(
-                              value: 'steps',
-                              child: ListTile(
-                                dense: true,
-                                leading:
-                                    Icon(Icons.format_list_numbered_rounded),
-                                title: Text('Break into steps'),
-                              ),
-                            ),
-                          const PopupMenuItem(
-                            value: 'chat',
-                            child: ListTile(
-                              dense: true,
-                              leading: Icon(Icons.chat_bubble_outline_rounded),
-                              title: Text('Chat about it'),
-                            ),
-                          ),
-                        ],
-                        child: const _TinyTaskAction(
-                          icon: Icons.auto_awesome_outlined,
-                          label: 'Ask AI',
-                          selected: false,
-                        ),
-                      ),
-                    if (widget.stepCount > 0)
-                      _TaskMetaText(
-                          '${widget.stepsDone} of ${widget.stepCount} steps done'),
-                    if (widget.planTitle != null)
-                      _PlanTaskMeta(widget.planTitle!),
-                    _TinyTaskAction(
-                      icon: widget.item.isFocus
-                          ? Icons.flag
-                          : Icons.outlined_flag,
-                      label: 'Now',
-                      selected: widget.item.isFocus,
-                      onPressed: widget.onFocus,
-                    ),
-                    _TinyTaskAction(
-                      icon: widget.item.reminderAt == null
-                          ? Icons.notifications_none
-                          : Icons.notifications_active,
-                      label: 'Remind',
-                      selected: widget.item.reminderAt != null,
-                      onPressed: widget.onReminder,
-                    ),
-                    if (widget.item.reminderAt != null)
-                      _TaskMetaText(
-                        DateFormat('d MMM, HH:mm')
-                            .format(widget.item.reminderAt!.toLocal()),
-                      ),
-                  ],
+                  children: _actions(context),
                 ),
               ),
             ],
@@ -2215,6 +2305,223 @@ class _ChecklistRowState extends State<_ChecklistRow> {
         ),
       ),
     );
+  }
+
+  /// The buttons under a task. A phone shows the main ones and puts the rest
+  /// under More, so they fit on one line.
+  List<Widget> _actions(BuildContext context) {
+    final narrow = MediaQuery.sizeOf(context).width < 540;
+    final item = widget.item;
+    final hasSections = widget.taskSections.isNotEmpty && !widget.isStep;
+    final start = widget.onStart == null
+        ? null
+        : _TinyTaskAction(
+            icon: Icons.play_arrow,
+            label: 'Start',
+            selected: true,
+            onPressed: widget.onStart);
+    final time = widget.timeLabel == null
+        ? null
+        : widget.onTime == null
+            ? _TaskMetaText(widget.timeLabel!)
+            : _TinyTaskAction(
+                icon: Icons.hourglass_bottom_rounded,
+                label: widget.timeLabel!,
+                selected: widget.timeSet,
+                tooltip: 'How long it takes',
+                onPressed: widget.onTime);
+    final ask = widget.onAsk == null
+        ? null
+        : PopupMenuButton<String>(
+            tooltip: 'Ask the AI about this task',
+            onSelected: (choice) => widget.onAsk!(switch (choice) {
+              'explain' => explainPrompt,
+              'steps' => stepsPrompt,
+              _ => null,
+            }),
+            itemBuilder: (context) => [
+              const PopupMenuItem(
+                value: 'explain',
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(Icons.lightbulb_outline_rounded),
+                  title: Text('Explain it'),
+                ),
+              ),
+              if (!widget.isStep && !item.done)
+                const PopupMenuItem(
+                  value: 'steps',
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.format_list_numbered_rounded),
+                    title: Text('Break into steps'),
+                  ),
+                ),
+              const PopupMenuItem(
+                value: 'chat',
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(Icons.chat_bubble_outline_rounded),
+                  title: Text('Chat about it'),
+                ),
+              ),
+            ],
+            child: const _TinyTaskAction(
+              icon: Icons.auto_awesome_outlined,
+              label: 'Ask AI',
+              selected: false,
+            ),
+          );
+    final meta = [
+      if (widget.stepCount > 0)
+        _TaskMetaText('${widget.stepsDone} of ${widget.stepCount} steps done'),
+      if (widget.planTitle != null) _PlanTaskMeta(widget.planTitle!),
+    ];
+    final reminder = item.reminderAt == null
+        ? null
+        : reminderLabel(item.reminderAt!.toLocal(), DateTime.now());
+    if (narrow) {
+      return [
+        if (start != null) start,
+        if (time != null) time,
+        if (ask != null) ask,
+        PopupMenuButton<String>(
+          tooltip: 'More for this task',
+          onSelected: (choice) => switch (choice) {
+            'now' => widget.onFocus(),
+            'remind' => widget.onReminder(),
+            _ => unawaited(_pickSection(context)),
+          },
+          itemBuilder: (context) => [
+            PopupMenuItem(
+              value: 'now',
+              child: ListTile(
+                dense: true,
+                leading: Icon(item.isFocus ? Icons.flag : Icons.outlined_flag),
+                title: Text(item.isFocus ? 'Not now' : 'Do it now'),
+              ),
+            ),
+            PopupMenuItem(
+              value: 'remind',
+              child: ListTile(
+                dense: true,
+                leading: Icon(item.reminderAt == null
+                    ? Icons.notifications_none
+                    : Icons.notifications_active),
+                title: Text(
+                    item.reminderAt == null ? 'Remind me' : 'Change reminder'),
+              ),
+            ),
+            if (hasSections)
+              const PopupMenuItem(
+                value: 'section',
+                child: ListTile(
+                  dense: true,
+                  leading: Icon(Icons.segment),
+                  title: Text('Move to section'),
+                ),
+              ),
+          ],
+          child: const _TinyTaskAction(
+            icon: Icons.more_horiz,
+            label: 'More',
+            showLabel: false,
+            selected: false,
+          ),
+        ),
+        ...meta,
+        if (reminder != null)
+          _TinyTaskAction(
+            icon: Icons.notifications_active,
+            label: reminder,
+            selected: true,
+            tooltip: 'Change reminder',
+            onPressed: widget.onReminder,
+          ),
+      ];
+    }
+    return [
+      // A step stays with its to-do, so it has no section.
+      if (hasSections)
+        PopupMenuButton<String?>(
+          tooltip: 'Move task to section',
+          onSelected: (section) => widget.onSection(
+            section == '__unsectioned__' ? null : section,
+          ),
+          itemBuilder: (context) => [
+            const PopupMenuItem<String?>(
+              value: '__unsectioned__',
+              child: Text('Unsectioned'),
+            ),
+            ...widget.taskSections.map(
+              (s) => PopupMenuItem<String?>(
+                value: s,
+                child: Text(s),
+              ),
+            ),
+          ],
+          child: _TinyTaskAction(
+            icon: Icons.segment,
+            label: 'Section',
+            selected: false,
+          ),
+        ),
+      if (start != null) start,
+      if (time != null) time,
+      if (ask != null) ask,
+      ...meta,
+      _TinyTaskAction(
+        icon: item.isFocus ? Icons.flag : Icons.outlined_flag,
+        label: 'Now',
+        selected: item.isFocus,
+        onPressed: widget.onFocus,
+      ),
+      _TinyTaskAction(
+        icon: item.reminderAt == null
+            ? Icons.notifications_none
+            : Icons.notifications_active,
+        label: 'Remind',
+        selected: item.reminderAt != null,
+        onPressed: widget.onReminder,
+      ),
+      if (reminder != null) _TaskMetaText(reminder),
+    ];
+  }
+
+  /// On a phone: pick the task's section from a list at the bottom.
+  Future<void> _pickSection(BuildContext context) async {
+    final current = widget.item.sectionId?.toLowerCase();
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text('Move to section',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            ),
+            for (final (value, label) in [
+              ('__unsectioned__', 'Unsectioned'),
+              for (final s in widget.taskSections) (s, s),
+            ])
+              ListTile(
+                leading: Icon((value == '__unsectioned__'
+                        ? current == null
+                        : value.toLowerCase() == current)
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked),
+                title: Text(label),
+                onTap: () => Navigator.pop(context, value),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null) return;
+    widget.onSection(choice == '__unsectioned__' ? null : choice);
   }
 }
 
@@ -2260,11 +2567,17 @@ class _TinyTaskAction extends StatelessWidget {
     required this.label,
     required this.selected,
     this.onPressed,
+    this.tooltip,
+    this.showLabel = true,
   });
 
   final IconData icon;
   final String label;
   final bool selected;
+  final String? tooltip;
+
+  /// False for a well-known icon, such as More, that needs no words.
+  final bool showLabel;
 
   /// Null inside a menu button, which handles the tap itself.
   final VoidCallback? onPressed;
@@ -2274,34 +2587,41 @@ class _TinyTaskAction extends StatelessWidget {
     final color = selected
         ? Theme.of(context).colorScheme.primary
         : Theme.of(context).colorScheme.onSurfaceVariant;
-    if (onPressed == null) {
-      // Same look as the buttons, without a button of its own.
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: Row(
+    // Fingers need bigger buttons than a mouse, packed a little closer so a
+    // task's buttons fit on one line.
+    final phone = MediaQuery.sizeOf(context).width < 540;
+    final padding = EdgeInsets.symmetric(
+        horizontal: showLabel ? (phone ? 6 : 8) : 11, vertical: phone ? 8 : 4);
+    final size = phone ? 13.0 : 12.0;
+    Widget content(Color? color) => Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, size: 14, color: color),
-            const SizedBox(width: 8),
-            Text(label, style: TextStyle(fontSize: 12, color: color)),
+            if (showLabel) ...[
+              SizedBox(width: phone ? 4 : 8),
+              Text(label, style: TextStyle(fontSize: size, color: color)),
+            ],
           ],
-        ),
+        );
+    if (onPressed == null) {
+      // Same look as the buttons, without a button of its own.
+      return Padding(
+        padding: padding + const EdgeInsets.symmetric(vertical: 2),
+        child: content(color),
       );
     }
-    return TextButton.icon(
+    final button = TextButton(
       style: TextButton.styleFrom(
         visualDensity: VisualDensity.compact,
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        padding: padding,
         minimumSize: Size.zero,
-        foregroundColor: selected
-            ? Theme.of(context).colorScheme.primary
-            : Theme.of(context).colorScheme.onSurfaceVariant,
+        foregroundColor: color,
       ),
       onPressed: onPressed,
-      icon: Icon(icon, size: 14),
-      label: Text(label, style: const TextStyle(fontSize: 12)),
+      child: content(null),
     );
+    return tooltip == null ? button : Tooltip(message: tooltip, child: button);
   }
 }
 
@@ -2422,8 +2742,13 @@ class _DailyReviewScreen extends StatelessWidget {
       animation: controller,
       builder: (context, _) {
         final today = controller.todayTodoNote;
-        final done =
-            today?.checklist.where((item) => item.done).toList() ?? const [];
+        final list = today?.checklist ?? const <ChecklistItem>[];
+        final done = list
+            .where((item) => item.done && item.text.trim().isNotEmpty)
+            .toList();
+        // A step alone can be unclear, so it names its to-do.
+        final parents = parentIdsIn(list);
+        final byId = {for (final item in list) item.id: item};
         return Scaffold(
           appBar: AppBar(title: const Text('Daily review')),
           body: ListView(
@@ -2444,6 +2769,10 @@ class _DailyReviewScreen extends StatelessWidget {
                   (item) => ListTile(
                     leading: const Icon(Icons.check_circle_outline),
                     title: Text(item.text),
+                    subtitle: switch (byId[parents[item.id]]) {
+                      final parent? => Text('Step of ${parent.text.trim()}'),
+                      null => null,
+                    },
                   ),
                 ),
               const Divider(height: 28),
@@ -2541,7 +2870,7 @@ class _HistoryScreenState extends State<_HistoryScreen> {
           grouped[month]![day]!.add(note);
         }
         return Scaffold(
-          appBar: AppBar(title: const Text('Last 365 Days'), actions: [
+          appBar: AppBar(title: const Text('History'), actions: [
             if (clearing)
               const CircularProgressIndicator()
             else
@@ -2712,46 +3041,50 @@ class _ObsidianStatusTile extends StatelessWidget {
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
-        return Container(
-          margin: const EdgeInsets.symmetric(vertical: 6),
-          decoration: BoxDecoration(
+        // Its own Material, so a tap shows the ripple on the coloured card.
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Material(
             color: connected
                 ? cs.primary.withValues(alpha: 0.1)
                 : cs.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: connected
-                  ? cs.primary.withValues(alpha: 0.4)
-                  : cs.outlineVariant,
-            ),
-          ),
-          child: ListTile(
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 14,
-              vertical: 4,
-            ),
-            leading: Text(
-              '⬡',
-              style: TextStyle(
-                fontSize: 22,
-                color: connected ? cs.primary : cs.onSurfaceVariant,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+              side: BorderSide(
+                color: connected
+                    ? cs.primary.withValues(alpha: 0.4)
+                    : cs.outlineVariant,
               ),
             ),
-            title: const Text('Obsidian Daily Note Sync'),
-            subtitle: Text(
-              connected
-                  ? 'Vault: ${cfg?.vaultPath ?? ''}'
-                      '${cfg?.dailyNotesFolder.isNotEmpty == true ? ' / ${cfg!.dailyNotesFolder}' : ''}'
-                  : 'Not connected — tap to configure',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 4,
+              ),
+              leading: Text(
+                '⬡',
+                style: TextStyle(
+                  fontSize: 22,
+                  color: connected ? cs.primary : cs.onSurfaceVariant,
+                ),
+              ),
+              title: const Text('Obsidian Daily Note Sync'),
+              subtitle: Text(
+                connected
+                    ? 'Vault: ${cfg?.vaultPath ?? ''}'
+                        '${cfg?.dailyNotesFolder.isNotEmpty == true ? ' / ${cfg!.dailyNotesFolder}' : ''}'
+                    : 'Not connected — tap to configure',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: Icon(
+                connected ? Icons.check_circle_outline : Icons.arrow_forward_ios,
+                size: connected ? 20 : 16,
+                color: connected ? cs.primary : cs.onSurfaceVariant,
+              ),
+              onTap: onConfigure,
             ),
-            trailing: Icon(
-              connected ? Icons.check_circle_outline : Icons.arrow_forward_ios,
-              size: connected ? 20 : 16,
-              color: connected ? cs.primary : cs.onSurfaceVariant,
-            ),
-            onTap: onConfigure,
           ),
         );
       },

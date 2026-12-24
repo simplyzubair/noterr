@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../controllers/noterr_controller.dart';
+import '../models/note.dart';
 
 /// Evening planning: tick off what got done today, then write the next day's
 /// tasks. Opened from the menu or from the 21:00 to 00:00 reminders.
@@ -64,13 +65,9 @@ class _PlanTomorrowScreenState extends State<PlanTomorrowScreen> {
   Future<void> _toggleToday(String itemId, bool done) async {
     final today = widget.controller.todayTodoNote;
     if (today == null) return;
+    // The same rules as the list: a to-do and its steps tick together.
     await widget.controller.updateNote(
-      today.copyWith(
-        checklist: [
-          for (final item in today.checklist)
-            item.id == itemId ? item.copyWith(done: done) : item,
-        ],
-      ),
+      today.copyWith(checklist: withDone(today.checklist, itemId, done)),
     );
   }
 
@@ -95,7 +92,9 @@ class _PlanTomorrowScreenState extends State<PlanTomorrowScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final width = MediaQuery.sizeOf(context).width;
-    final gutter = ((width - 760) / 2).clamp(width < 500 ? 18.0 : 32.0, double.infinity);
+    final phone = width < 500;
+    final gutter =
+        ((width - 760) / 2).clamp(phone ? 18.0 : 32.0, double.infinity);
     final target = widget.controller.planningTargetDay;
     final dayLabel = DateFormat('EEEE d MMM').format(target);
     return AnimatedBuilder(
@@ -106,8 +105,11 @@ class _PlanTomorrowScreenState extends State<PlanTomorrowScreen> {
         final todayItems = today?.checklist
                 .where((i) => i.text.trim().isNotEmpty)
                 .toList() ??
-            const [];
-        final openCount = todayItems.where((i) => !i.done).length;
+            const <ChecklistItem>[];
+        // Steps sit under their to-do and don't count as tasks of their own.
+        final steps = stepIdsIn(todayItems);
+        final openCount =
+            todayItems.where((i) => !i.done && !steps.contains(i.id)).length;
         final isForToday = DateUtils.isSameDay(target, DateTime.now());
         return Scaffold(
           appBar: AppBar(title: Text('Plan $dayLabel')),
@@ -131,7 +133,8 @@ class _PlanTomorrowScreenState extends State<PlanTomorrowScreen> {
                 ),
                 for (final item in todayItems)
                   CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
+                    contentPadding: EdgeInsets.only(
+                        left: steps.contains(item.id) ? 24 : 0),
                     value: item.done,
                     onChanged: (v) => _toggleToday(item.id, v ?? false),
                     title: Text(
@@ -161,7 +164,8 @@ class _PlanTomorrowScreenState extends State<PlanTomorrowScreen> {
               TextField(
                 controller: _input,
                 focusNode: _focus,
-                autofocus: true,
+                // On a phone the keyboard would cover today's list first.
+                autofocus: !phone,
                 minLines: 1,
                 maxLines: 4,
                 textInputAction: TextInputAction.done,

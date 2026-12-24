@@ -14,9 +14,11 @@ import 'focus_session.dart';
 import 'ai_connection_dialog.dart';
 import '../services/calendar_service.dart';
 import '../services/day_coach.dart';
+import '../services/day_fit.dart';
 import '../services/evening_reminder_service.dart';
 import '../services/routine_assistant.dart';
 import '../services/todo_draft.dart';
+import 'day_fit_bar.dart';
 import 'progress_screen.dart';
 
 // Owned by the unlocked workspace and released when the user locks Noterr.
@@ -320,10 +322,21 @@ class _AssistantScreenState extends State<AssistantScreen> {
     }
     final today = dateOnly(now);
     final next = DateTime(today.year, today.month, today.day + 1);
-    final parents = {..._parentsOf(tasks), ..._parentsOf(tomorrow)};
+    final parents = {...parentIdsIn(tasks), ...parentIdsIn(tomorrow)};
     final all = [...tasks, ...tomorrow];
     final topic = all.indexWhere((task) => task.id == session.topic);
+    final energy = widget.controller.energyToday;
+    final time = widget.controller.timeEntries;
     return PlanningContext(
+      energy: energy,
+      fit: dayFit(
+          board: tasks,
+          now: now,
+          energy: energy,
+          time: time,
+          // Only the calendar the AI may see.
+          events: events),
+      pace: guessPace(widget.controller.notes, time, now),
       facts: _facts,
       rules: _rules,
       goals: widget.controller.goals,
@@ -344,12 +357,6 @@ class _AssistantScreenState extends State<AssistantScreen> {
       topic: topic == -1 ? null : topic,
     );
   }
-
-  /// Step id to the id of its to-do, for one day's list.
-  static Map<String, String> _parentsOf(List<ChecklistItem> items) => {
-        for (final entry in stepsByParent(items).entries)
-          for (final step in entry.value) step.id: entry.key,
-      };
 
   TodoRef _todoRef(ChecklistItem task, DateTime day, String? parentId) =>
       TodoRef(
@@ -412,6 +419,17 @@ class _AssistantScreenState extends State<AssistantScreen> {
     if (busy || listening) return;
     input.text = text;
     await send();
+  }
+
+  /// Plans the day, after asking once a day how the user feels.
+  Future<void> _planDay() async {
+    if (widget.controller.energyToday == null) {
+      final energy = await askEnergy(context);
+      if (!mounted) return;
+      if (energy != null) await widget.controller.setEnergyToday(energy);
+      if (!mounted) return;
+    }
+    await ask(planDayPrompt);
   }
 
   @override
@@ -515,9 +533,16 @@ class _AssistantScreenState extends State<AssistantScreen> {
     };
     final all = [...todayTasks, ...tomorrowTasks];
     final position = {for (final (i, task) in all.indexed) task.id: i};
-    final parents = {..._parentsOf(todayTasks), ..._parentsOf(tomorrowTasks)};
+    final parents = {
+      ...parentIdsIn(todayTasks),
+      ...parentIdsIn(tomorrowTasks)
+    };
+    final usual = usualMinutes(widget.controller.timeEntries, now);
     Map<String, dynamic> details(ChecklistItem task) => {
           if (task.sectionId != null) 'section': task.sectionId,
+          if (task.minutes != null) 'minutes': task.minutes,
+          if (task.minutes == null && usual[taskKey(task.text)] != null)
+            'usualMinutes': usual[taskKey(task.text)],
           if (position[parents[task.id]] case final at?) 'stepOf': 'T${at + 1}',
         };
     final remembered = <String>[];
@@ -1040,7 +1065,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
       runSpacing: 8,
       children: [
         TextButton.icon(
-          onPressed: () => ask(planDayPrompt),
+          onPressed: busy || listening ? null : _planDay,
           icon: const Icon(Icons.auto_awesome_rounded, size: 16),
           label: const Text('Plan my day'),
         ),
@@ -1127,6 +1152,15 @@ class _AssistantScreenState extends State<AssistantScreen> {
                                 final tasks = widget.controller.openTasksToday;
                                 if (tasks.isEmpty)
                                   return const SizedBox.shrink();
+                                // Steps sit under their to-do and don't
+                                // count as tasks of their own.
+                                final steps = stepIdsIn(widget.controller
+                                        .todayTodoNote?.checklist ??
+                                    const []);
+                                final left = tasks
+                                    .where((t) => !steps.contains(t.id))
+                                    .length;
+                                final count = left == 0 ? tasks.length : left;
                                 if (MediaQuery.viewInsetsOf(context).bottom > 0)
                                   return const SizedBox.shrink();
                                 return ExpansionTile(
@@ -1142,8 +1176,9 @@ class _AssistantScreenState extends State<AssistantScreen> {
                                             BorderRadius.circular(14)),
                                     tilePadding: const EdgeInsets.symmetric(
                                         horizontal: 18),
-                                    title: Text(
-                                        '${tasks.length} tasks left today'),
+                                    title: Text(count == 1
+                                        ? '1 task left today'
+                                        : '$count tasks left today'),
                                     children: [
                                       ConstrainedBox(
                                           constraints: BoxConstraints(
@@ -1157,6 +1192,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
                                               children: [
                                                 for (final task in tasks)
                                                   ListTile(
+                                                      contentPadding:
+                                                          EdgeInsets.only(
+                                                              left: steps.contains(
+                                                                      task.id)
+                                                                  ? 40
+                                                                  : 16,
+                                                              right: 16),
                                                       title: Text(task.text),
                                                       // Ask about this one.
                                                       onTap: () => setState(() =>

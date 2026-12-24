@@ -1,4 +1,7 @@
+import '../models/coach.dart';
+import '../models/note.dart';
 import '../models/plan.dart';
+import 'day_fit.dart';
 
 enum TodoAction { add, edit, done, undone, remove, move, steps }
 
@@ -39,6 +42,7 @@ class TodoChange {
     this.section,
     this.clearSection = false,
     this.steps = const [],
+    this.minutes,
   });
 
   final TodoAction action;
@@ -57,6 +61,9 @@ class TodoChange {
 
   /// New steps for the target, in order.
   final List<String> steps;
+
+  /// A new time guess in minutes; for steps, the whole to-do's.
+  final int? minutes;
 }
 
 /// A checked set of to-do changes. Either all of them make sense or parsing
@@ -237,13 +244,26 @@ class TodoDraft {
       final priority = settings && entry['priority'] != null
           ? entry['priority'].toString().toLowerCase() == 'true'
           : null;
+      int? minutes;
+      final rawMinutes = entry['minutes']?.toString().trim();
+      if ((settings || action == TodoAction.steps) &&
+          rawMinutes != null &&
+          rawMinutes.isNotEmpty) {
+        final value = num.tryParse(rawMinutes);
+        if (value == null || value <= 0 || value > maxTaskMinutes) {
+          throw const FormatException(
+              'Give minutes as a number from 5 to 480.');
+        }
+        minutes = roundMinutes(value);
+      }
       if (action == TodoAction.edit &&
           text == null &&
           reminder == null &&
           !clearReminder &&
           section == null &&
           !clearSection &&
-          priority == null) {
+          priority == null &&
+          minutes == null) {
         throw const FormatException('An edit needs something to change.');
       }
 
@@ -256,7 +276,8 @@ class TodoDraft {
           priority: priority,
           section: section,
           clearSection: clearSection,
-          steps: steps));
+          steps: steps,
+          minutes: minutes));
       final details = [
         if (reminder != null)
           'reminder ${reminder.hour.toString().padLeft(2, '0')}:${reminder.minute.toString().padLeft(2, '0')}',
@@ -265,6 +286,7 @@ class TodoDraft {
         if (clearSection) 'no section',
         if (priority == true) 'priority',
         if (priority == false && action == TodoAction.edit) 'not priority',
+        if (minutes != null) 'about ${formatDuration(minutes * 60)}',
       ];
       final label = switch (action) {
         TodoAction.add => 'Add ${dayName(day!)}: $text',
@@ -276,9 +298,11 @@ class TodoDraft {
         TodoAction.remove => 'Remove: ${target!.text}',
         TodoAction.move => 'Move to ${dayName(day!)}: ${target!.text}',
         TodoAction.steps =>
-          'Steps for ${target!.text}:\n${steps.map((s) => '  • $s').join('\n')}',
+          'Steps for ${target!.text}${details.isEmpty ? '' : ' (${details.join(', ')})'}:\n${steps.map((s) => '  • $s').join('\n')}',
       };
-      labels.add(details.isEmpty ? label : '$label (${details.join(', ')})');
+      labels.add(details.isEmpty || action == TodoAction.steps
+          ? label
+          : '$label (${details.join(', ')})');
     }
 
     // Steps go with their to-do when it moves, so they can't change apart.

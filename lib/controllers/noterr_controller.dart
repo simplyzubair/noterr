@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../models/coach.dart';
 import '../models/note.dart';
 import '../models/plan.dart';
+import '../services/day_fit.dart';
 import '../services/local_vault.dart';
 import '../services/obsidian_sync_service.dart';
 import '../services/remote_sync_service.dart';
@@ -102,6 +103,11 @@ class NoterrController extends ChangeNotifier {
   int _lastPushedCount = 0;
   SyncState _syncState = SyncState.offline;
   String? _error;
+  final _allDone = StreamController<int>.broadcast();
+
+  /// Fires with the number of tasks when a change made here ticks the last
+  /// open task on today's list. Changes from other devices don't count.
+  Stream<int> get allDoneToday => _allDone.stream;
 
   bool get isUnlocked => _key != null;
   bool get hasCloud => _remote.isAvailable;
@@ -629,8 +635,19 @@ class NoterrController extends ChangeNotifier {
   /// Tasks carried over automatically don't count; they aren't a plan.
   bool get hasPlannedNextDay => isDayPlanned(planningTargetDay);
 
-  /// Whether the user wrote any task of their own for [day].
+  /// Whether the user wrote any task of their own for [day], or timed
+  /// blocks were planned for that day alone (for example by the assistant).
   bool isDayPlanned(DateTime day) {
+    final routine = planById(routineId);
+    if (routine != null &&
+        routine.isActive &&
+        routine.items.any((item) =>
+            item.cadence == PlanCadence.once &&
+            item.scheduledDate != null &&
+            isSamePlanDate(item.scheduledDate!, day) &&
+            item.occursOn(day, routine))) {
+      return true;
+    }
     final board = _dailyBoardFor(day);
     if (board == null) return false;
     return board.checklist.any(
@@ -792,6 +809,8 @@ class NoterrController extends ChangeNotifier {
             planId: occurrence.plan.id,
             planItemId: occurrence.item.id,
             scheduledFor: date,
+            sectionId: current.sectionId,
+            minutes: current.minutes,
           );
           _moveSteps(checklist, current.id, id);
           existingIds
@@ -805,6 +824,36 @@ class NoterrController extends ChangeNotifier {
           existingIds.contains(id) ||
           deletedIds.contains(id) ||
           existingTexts.contains(text.toLowerCase())) {
+        continue;
+      }
+      // A block planned ahead for a to-do with the same words takes that
+      // to-do's place, so the to-do isn't listed twice. Only for to-dos from
+      // before today; a block made today is linked to its task by the
+      // assistant itself.
+      final same = occurrence.plan.id == routineId
+          ? sameTaskForBlock(checklist, text, date,
+              plannedAhead: dateOnly(note.createdAt.toLocal()).isBefore(date))
+          : -1;
+      if (same != -1) {
+        final task = checklist[same];
+        checklist[same] = ChecklistItem(
+          id: id,
+          text: text,
+          isFocus: task.isFocus,
+          carriedFrom: task.carriedFrom,
+          reminderAt: reminder,
+          planId: occurrence.plan.id,
+          planItemId: occurrence.item.id,
+          scheduledFor: date,
+          sectionId: task.sectionId,
+          minutes: task.minutes,
+        );
+        _moveSteps(checklist, task.id, id);
+        existingIds
+          ..remove(task.id)
+          ..add(id);
+        existingTexts.add(text.toLowerCase());
+        changed = true;
         continue;
       }
       checklist.add(
@@ -826,6 +875,25 @@ class NoterrController extends ChangeNotifier {
     final updated = _touch(note.copyWith(checklist: checklist));
     await _persistAndPush(updated);
     return updated;
+  }
+
+  /// The open to-do that a new routine block with [text] on [day] stands
+  /// for: same words, not a step, with no time of its own that day, and left
+  /// from an earlier day or on a list written [plannedAhead] of the day.
+  /// -1 when there is none.
+  @visibleForTesting
+  static int sameTaskForBlock(
+      List<ChecklistItem> items, String text, DateTime day,
+      {bool plannedAhead = false}) {
+    final key = taskKey(text);
+    final steps = stepIdsIn(items);
+    return items.indexWhere((item) =>
+        !item.done &&
+        !steps.contains(item.id) &&
+        (plannedAhead || item.carriedFrom != null) &&
+        taskKey(item.text) == key &&
+        (item.planId == null ||
+            (item.planId == routineId && !hasTimeOn(item, day))));
   }
 
   Future<void> addTodayNote(String text) async {
@@ -928,11 +996,12 @@ class NoterrController extends ChangeNotifier {
     Note note,
     ChecklistItem item,
   ) async {
-    // After a step comes another step of the same to-do.
+    // After a step comes another step of the same to-do, and a new to-do
+    // stays in the section it was typed in.
     final next = ChecklistItem(
       text: '',
       parentId: item.parentId,
-      sectionId: item.parentId == null ? null : item.sectionId,
+      sectionId: item.sectionId,
     );
     final items = [...note.checklist];
     final index = items.indexWhere((current) => current.id == item.id);
@@ -980,6 +1049,22 @@ class NoterrController extends ChangeNotifier {
       ),
     );
   }
+
+  /// Sets how long [item] is guessed to take, or clears it with null.
+  Future<void> setTaskMinutes(Note note, ChecklistItem item, int? minutes) {
+    return updateNote(note.copyWith(checklist: [
+      for (final current in note.checklist)
+        current.id == item.id
+            ? current.copyWith(minutes: minutes, clearMinutes: minutes == null)
+            : current,
+    ]));
+  }
+
+  /// How the user said they feel today; null until they say.
+  Energy? get energyToday => energyOn(assistantMemory, DateTime.now());
+
+  Future<void> setEnergyToday(Energy? energy) =>
+      rememberPlanning(energyMemory(energy, DateTime.now()));
 
   Future<void> toggleFocusTask(Note note, ChecklistItem item) {
     final shouldFocus = !item.isFocus;
@@ -1248,7 +1333,8 @@ class NoterrController extends ChangeNotifier {
             ChecklistItem(
                 text: c.text!,
                 reminderAt: c.reminder?.toUtc(),
-                sectionId: c.section),
+                sectionId: c.section,
+                minutes: c.minutes),
             null,
             c.priority);
         touched.add(day);
@@ -1271,6 +1357,7 @@ class NoterrController extends ChangeNotifier {
                     c.reminder != null || c.clearReminder ? false : null,
                 sectionId: c.section,
                 clearSectionId: c.clearSection,
+                minutes: c.minutes,
               ),
               index,
               c.priority);
@@ -1285,8 +1372,10 @@ class NoterrController extends ChangeNotifier {
           // Its steps go with it, ticked or not.
           final steps =
               stepsByParent(lists[day]!)[item.id] ?? const <ChecklistItem>[];
-          final moved =
-              ChecklistItem(text: item.text, sectionId: item.sectionId);
+          final moved = ChecklistItem(
+              text: item.text,
+              sectionId: item.sectionId,
+              minutes: item.minutes);
           drop(day, item);
           put(to, moved, null, null);
           for (final step in steps) {
@@ -1297,6 +1386,7 @@ class NoterrController extends ChangeNotifier {
                     text: step.text,
                     done: step.done,
                     sectionId: step.sectionId,
+                    minutes: step.minutes,
                     parentId: moved.id),
                 null,
                 null);
@@ -1306,6 +1396,7 @@ class NoterrController extends ChangeNotifier {
           // Ticked elsewhere in the meantime: new open steps would not fit.
           if (item.done) continue;
           final list = lists[day]!;
+          if (c.minutes != null) list[index] = item.copyWith(minutes: c.minutes);
           var at = index;
           for (var i = 0; i < list.length; i++) {
             if (list[i].parentId == item.id && i > at) at = i;
@@ -1353,9 +1444,7 @@ class NoterrController extends ChangeNotifier {
   /// Whether [item] is one of [day]'s own routine blocks. A block carried over
   /// from an earlier day needs a new time like any other task.
   static bool hasTimeOn(ChecklistItem item, DateTime day) =>
-      item.planId == routineId &&
-      item.scheduledFor != null &&
-      isSamePlanDate(item.scheduledFor!, day);
+      hasTimeToday(item, day);
 
   /// Whether the notes here are up to date enough to change on their own.
   bool get isFresh {
@@ -1387,6 +1476,7 @@ class NoterrController extends ChangeNotifier {
         sectionId: task.sectionId,
         isFocus: task.isFocus,
         carriedFrom: task.carriedFrom,
+        minutes: task.minutes,
       );
       _moveSteps(items, task.id, block.id);
       replaced.add(task);
@@ -2018,7 +2108,33 @@ class NoterrController extends ChangeNotifier {
       bodyClearedAt: bodyWasCleared ? DateTime.now().toUtc() : null,
     );
     _replace(changed);
+    _checkAllDone(current, changed);
     await _persistAndPush(changed);
+  }
+
+  /// Tells [allDoneToday] when [after] is today's list with every task done
+  /// and [before] still had open ones. Deleting the last open task is not
+  /// finishing it, so more tasks must be done than before.
+  void _checkAllDone(Note? before, Note after) {
+    if (before == null ||
+        !_isDailyBoard(after) ||
+        after.isDeleted ||
+        !_isSameLocalDay(after.dayKey, DateTime.now())) {
+      return;
+    }
+    (int, int) count(Note note) {
+      // Steps follow their to-do, so each to-do counts once.
+      final steps = stepIdsIn(note.checklist);
+      final tasks = note.checklist
+          .where((i) => i.text.trim().isNotEmpty && !steps.contains(i.id));
+      return (tasks.length, tasks.where((i) => i.done).length);
+    }
+
+    final (total, done) = count(after);
+    final (oldTotal, oldDone) = count(before);
+    if (total > 0 && done == total && oldDone < oldTotal && done > oldDone) {
+      _allDone.add(total);
+    }
   }
 
   Future<void> archiveNote(Note note, bool archived) {
@@ -2455,6 +2571,8 @@ class NoterrController extends ChangeNotifier {
         planItemId: item.planItemId,
         scheduledFor: item.scheduledFor,
         parentId: item.parentId,
+        sectionId: item.sectionId,
+        minutes: item.minutes,
       );
       newIds[item.id] = copy.id;
       copies.add(copy);
@@ -2833,6 +2951,7 @@ class NoterrController extends ChangeNotifier {
 
   @override
   void dispose() {
+    unawaited(_allDone.close());
     _syncTimer?.cancel();
     _dailyTimer?.cancel();
     _obsidianPollTimer?.cancel();

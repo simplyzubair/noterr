@@ -52,6 +52,9 @@ final _pause = RegExp(
     r'\b(break|rest|lunch|dinner|breakfast|meal|nap|prayer|namaz|salah)\b',
     caseSensitive: false);
 
+/// Whether a block is a pause, such as lunch or a prayer, and not work.
+bool isPause(String text) => _pause.hasMatch(text);
+
 /// Only one-off work blocks move by themselves, and only once. Repeating
 /// blocks (gym, school run) and pauses are tied to their time, and a block
 /// already moved today needs a decision, not another silent move.
@@ -60,7 +63,7 @@ bool canMoveByItself(Plan routine, ChecklistItem task, DateTime now) {
   return item != null &&
       item.cadence == PlanCadence.once &&
       item.dayOverrides.isEmpty &&
-      !_pause.hasMatch(task.text);
+      !isPause(task.text);
 }
 
 class MoveResult {
@@ -119,6 +122,9 @@ MoveResult moveBlocks(
   return MoveResult(routine.copyWith(items: items), moved, noRoom);
 }
 
+/// The minutes after midnight that [event] takes up on [day].
+(int, int) eventSlot(CalendarEvent event, DateTime day) => _onDay(event, day);
+
 (int, int) _onDay(CalendarEvent event, DateTime day) {
   int minutes(DateTime at) {
     if (at.isBefore(day)) return 0;
@@ -142,7 +148,7 @@ CalendarEvent? clashingEvent(
 
 // ── Check-ins ───────────────────────────────────────────────────────────────
 
-enum CheckInKind { missed, review, goal, stuck, planDay }
+enum CheckInKind { missed, review, goal, stuck, planDay, wrapUp }
 
 class CheckIn {
   const CheckIn(this.kind, this.key, this.title, this.prompt, {this.task});
@@ -167,7 +173,8 @@ DateTime reviewWeek(DateTime now) {
 }
 
 /// What deserves the user's attention now, most pressing first. Worked out on
-/// the device; nothing is sent anywhere.
+/// the device; nothing is sent anywhere. The evening wrap-up needs to know
+/// whether [tomorrowPlanned]; without it there is none.
 List<CheckIn> checkIns({
   required DateTime now,
   required Iterable<Note> notes,
@@ -176,11 +183,15 @@ List<CheckIn> checkIns({
   required List<Goal> goals,
   required List<TimeEntry> time,
   required bool reviewWritten,
+  bool? tomorrowPlanned,
 }) {
   final today = dateOnly(now);
   final day = DateFormat('yyyy-MM-dd', 'en_US').format(today);
   final open =
       board.where((i) => !i.done && i.text.trim().isNotEmpty).toList();
+  // Steps belong to their to-do, so they aren't counted as tasks of their own.
+  final steps = stepIdsIn(board);
+  final tasks = open.where((i) => !steps.contains(i.id)).toList();
   final result = <CheckIn>[
     for (final task in missedBlocks(routine, board, now))
       CheckIn(
@@ -253,7 +264,7 @@ List<CheckIn> checkIns({
       (i.scheduledFor == null || isSamePlanDate(i.scheduledFor!, today)));
   // Tasks left from an earlier day that have no time today yet.
   final left = [
-    for (final task in open)
+    for (final task in tasks)
       if (task.carriedFrom != null &&
           (task.scheduledFor == null ||
               !isSamePlanDate(task.scheduledFor!, today)))
@@ -272,9 +283,25 @@ List<CheckIn> checkIns({
             '${fromYesterday ? 'yesterday' : 'earlier days'}. '
             'Plan ${one ? 'it' : 'them'} into today?',
         leftoverPrompt));
-  } else if (morning && open.length >= 2 && !timed) {
+  } else if (morning && tasks.length >= 2 && !timed) {
     result.add(CheckIn(CheckInKind.planDay, 'plan:$day',
-        '${open.length} tasks today and no times yet.', planDayPrompt));
+        '${tasks.length} tasks today and no times yet.', planDayPrompt));
+  }
+
+  // In the evening: plan what is left for tomorrow, unless that is done.
+  if (now.hour >= 18 && tomorrowPlanned == false && tasks.isNotEmpty) {
+    final total = board
+        .where((i) => i.text.trim().isNotEmpty && !steps.contains(i.id))
+        .length;
+    final done = total - tasks.length;
+    final one = tasks.length == 1;
+    result.add(CheckIn(
+        CheckInKind.wrapUp,
+        'wrapup:$day',
+        done > 0
+            ? 'You did $done of $total today. Plan the ${tasks.length} left for tomorrow?'
+            : '${tasks.length} ${one ? 'task' : 'tasks'} left today. Plan ${one ? 'it' : 'them'} for tomorrow?',
+        wrapUpPrompt));
   }
   return result;
 }
@@ -284,6 +311,13 @@ const planDayPrompt =
 
 const leftoverPrompt =
     'Plan my day. Start with the tasks left from before. Make it doable, with breaks. Break big tasks into small steps. Say what can wait.';
+
+const wrapUpPrompt =
+    'Wrap up my day. In one short line, say what I finished. My open tasks move to tomorrow by themselves: plan them into tomorrow, most important first, with breaks. Say what can wait.';
+
+/// Asks the assistant to make a day that is too full fit.
+String tooFullPrompt(String over) =>
+    'Today is too full by about $over. Help me move or shrink tasks so it fits. Most important first.';
 
 /// Questions about one to-do, from its Ask AI menu or the chat about it.
 const explainPrompt = 'Explain this to-do in a few short, easy bullets.';

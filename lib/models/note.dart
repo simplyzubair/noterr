@@ -37,6 +37,9 @@ class StickyBounds {
       };
 }
 
+/// The longest time guess a to-do can have: 8 hours.
+const maxTaskMinutes = 480;
+
 class ChecklistItem {
   ChecklistItem({
     String? id,
@@ -52,6 +55,7 @@ class ChecklistItem {
     this.scheduledFor,
     this.sectionId,
     this.parentId,
+    this.minutes,
   }) : id = id ?? _uuid.v4();
 
   factory ChecklistItem.fromJson(Map<String, dynamic> json) => ChecklistItem(
@@ -76,7 +80,16 @@ class ChecklistItem {
             : DateTime.tryParse(json['scheduledFor'] as String),
         sectionId: json['sectionId'] as String?,
         parentId: json['parentId'] as String?,
+        minutes: _minutesFrom(json['minutes']),
       );
+
+  /// A time guess from JSON, or null when it is missing or makes no sense.
+  static int? _minutesFrom(Object? value) {
+    final minutes = value is num ? value.round() : null;
+    return minutes != null && minutes > 0 && minutes <= maxTaskMinutes
+        ? minutes
+        : null;
+  }
 
   final String id;
   final String text;
@@ -98,6 +111,10 @@ class ChecklistItem {
   /// Older versions drop it, and the step then stays as a normal to-do.
   final String? parentId;
 
+  /// How long the user or the assistant guesses it takes, in minutes.
+  /// Older versions drop it, and the to-do then has no guess.
+  final int? minutes;
+
   bool get isFromPlan => planId != null && planItemId != null;
 
   ChecklistItem copyWith({
@@ -117,6 +134,8 @@ class ChecklistItem {
     bool clearSectionId = false,
     String? parentId,
     bool clearParentId = false,
+    int? minutes,
+    bool clearMinutes = false,
   }) =>
       ChecklistItem(
         id: id,
@@ -135,6 +154,7 @@ class ChecklistItem {
         scheduledFor: scheduledFor ?? this.scheduledFor,
         sectionId: clearSectionId ? null : sectionId ?? this.sectionId,
         parentId: clearParentId ? null : parentId ?? this.parentId,
+        minutes: clearMinutes ? null : minutes ?? this.minutes,
       );
 
   Map<String, dynamic> toJson() => {
@@ -152,6 +172,7 @@ class ChecklistItem {
         'sectionId': sectionId,
         // Only on steps, so every other to-do is saved exactly as before.
         if (parentId != null) 'parentId': parentId,
+        if (minutes != null) 'minutes': minutes,
       };
 }
 
@@ -172,6 +193,17 @@ Map<String, List<ChecklistItem>> stepsByParent(Iterable<ChecklistItem> items) {
   }
   return steps;
 }
+
+/// Step id to the id of its to-do, for the steps in [items].
+Map<String, String> parentIdsIn(Iterable<ChecklistItem> items) => {
+      for (final entry in stepsByParent(items).entries)
+        for (final step in entry.value) step.id: entry.key,
+    };
+
+/// The ids of the steps in [items]. Leaving them out counts each to-do once,
+/// however many steps it has.
+Set<String> stepIdsIn(Iterable<ChecklistItem> items) =>
+    parentIdsIn(items).keys.toSet();
 
 /// [items] with the to-do [id] ticked ([done]) or opened again. Ticking a
 /// to-do ticks its open steps, ticking its last open step ticks the to-do,

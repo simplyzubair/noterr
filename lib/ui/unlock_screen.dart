@@ -332,23 +332,31 @@ class _UnlockScreenState extends State<UnlockScreen>
                       child: child,
                     );
                   },
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: List.generate(_pinLength, (i) {
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 5),
-                        child: _DigitBox(
-                          controller: _controllers[i],
-                          focusNode: _focusNodes[i],
-                          hasError: _error != null,
-                          isSetup: _mode == _PinMode.create ||
-                              _mode == _PinMode.confirm,
-                          onChanged: (v) => _onDigitChanged(i, v),
-                          onKeyEvent: (e) => _onKeyEvent(i, e),
-                        ),
-                      );
-                    }),
-                  ),
+                  // Six boxes need 360 wide; most phones have less room, so
+                  // the boxes get narrower instead of running off the edge.
+                  child: LayoutBuilder(builder: (context, constraints) {
+                    final gap = constraints.maxWidth < 330 ? 3.0 : 5.0;
+                    final box = (constraints.maxWidth / _pinLength - gap * 2)
+                        .clamp(30.0, 50.0);
+                    return Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: List.generate(_pinLength, (i) {
+                        return Padding(
+                          padding: EdgeInsets.symmetric(horizontal: gap),
+                          child: _DigitBox(
+                            width: box,
+                            controller: _controllers[i],
+                            focusNode: _focusNodes[i],
+                            hasError: _error != null,
+                            isSetup: _mode == _PinMode.create ||
+                                _mode == _PinMode.confirm,
+                            onChanged: (v) => _onDigitChanged(i, v),
+                            onKeyEvent: (e) => _onKeyEvent(i, e),
+                          ),
+                        );
+                      }),
+                    );
+                  }),
                 ),
 
                 // Error message
@@ -486,6 +494,7 @@ class _StepDot extends StatelessWidget {
 
 class _DigitBox extends StatefulWidget {
   const _DigitBox({
+    this.width = 50,
     required this.controller,
     required this.focusNode,
     required this.hasError,
@@ -494,6 +503,7 @@ class _DigitBox extends StatefulWidget {
     required this.onKeyEvent,
   });
 
+  final double width;
   final TextEditingController controller;
   final FocusNode focusNode;
   final bool hasError;
@@ -542,7 +552,7 @@ class _DigitBoxState extends State<_DigitBox> {
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 150),
-      width: 50,
+      width: widget.width,
       height: 58,
       decoration: BoxDecoration(
         color: focused
